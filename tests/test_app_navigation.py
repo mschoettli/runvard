@@ -65,3 +65,34 @@ assert.match(actions(web), /<a\b/);
 assert.doesNotMatch(actions(web), /<button\b/);
 """
     subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
+
+
+def test_app_library_pins_compose_project_without_reading_its_source():
+    html = (Path(__file__).resolve().parents[1] / "static/index.html").read_text()
+    pin_app = html.split("window.appAddToDashboard=", 1)[1].split("\n};", 1)[0]
+    is_compose = re.search(r"function appIsCompose\([^)]*\)\{.*?^\}", html, re.M | re.S).group()
+    script = f"""
+const assert = require('node:assert/strict');
+const window = globalThis;
+const app = {{id:'compose:demo', type:'compose', name:'Demo', icon:'⚙', port:8080}};
+const appById = id => id === app.id ? app : undefined;
+const api = async path => {{
+  assert.equal(path, '/dashboard');
+  return {{tiles:[]}};
+}};
+const requests = [], messages = [];
+const post = async (path, data) => requests.push([path, data]);
+const loadDashboard = () => {{}};
+const uiText = String, toast = message => messages.push(message);
+{is_compose}
+window.appAddToDashboard={pin_app}
+}};
+(async () => {{
+  await appAddToDashboard(app.id);
+  assert.deepEqual(requests, [['/dashboard/add', {{
+    tile_type:'compose', tile_id:app.id, name:app.name, icon:app.icon, port:app.port
+  }}]], messages.join(', '));
+}})().catch(error => {{ console.error(error); process.exitCode = 1; }});
+"""
+    result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr

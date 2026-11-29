@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 
 import requests
 
-from modules import docker_mgr
+from modules import apps, docker_mgr
 from modules.compose_utils import NON_WEB_PORTS, WEB_TARGET_PORTS, best_web_port_from_compose, management_target_port
 
 DATA_DIR = os.getenv("RUNVARD_DATA_DIR", "/opt/runvard/data")
@@ -232,6 +232,7 @@ def get_dashboard():
     data = _load()
     tiles = []
     docker_containers = None
+    compose_projects = None
     if any(t.get("type") == "docker" for t in data.get("tiles", [])):
         try:
             docker_containers = docker_mgr.list_containers()
@@ -243,22 +244,31 @@ def get_dashboard():
             tile["url_valid"] = False
         if tile.get("type") == "app":
             path = os.path.join(APPS_DIR, tile["id"])
-            tile["running"] = _compose_running(path, tile["id"])
+            if not os.path.isfile(os.path.join(path, "docker-compose.yml")):
+                path = os.path.join(apps.APPS_DIR, tile["id"])
             tile["installed"] = os.path.isfile(
                 os.path.join(path, "docker-compose.yml"))
             if not tile["installed"]:
                 continue  # App wurde deinstalliert → nicht anzeigen
+            tile["running"] = _compose_running(path, tile["id"])
             tile["port"] = _compose_port_from_path(path) or tile.get("port", 0)
         elif tile.get("type") == "compose":
             project = _compose_project_name(tile)
             path = os.path.join(COMPOSE_DIR, project)
             tile["project"] = project
-            tile["running"] = _compose_running(path)
-            tile["installed"] = os.path.isfile(
-                os.path.join(path, "docker-compose.yml"))
-            if not tile["installed"]:
-                continue
-            tile["port"] = _compose_port_from_path(path) or tile.get("port", 0)
+            if os.path.isfile(os.path.join(path, "docker-compose.yml")):
+                tile["running"] = _compose_running(path)
+                port = _compose_port_from_path(path)
+            else:
+                if compose_projects is None:
+                    compose_projects = {entry["name"]: entry for entry in docker_mgr.list_compose_projects()}
+                entry = compose_projects.get(project)
+                if entry is None:
+                    continue
+                tile["running"] = entry["running"]
+                port = entry["port"]
+            tile["installed"] = True
+            tile["port"] = port or tile.get("port", 0)
         elif tile.get("type") == "docker":
             if docker_containers is None:
                 tile["running"] = False

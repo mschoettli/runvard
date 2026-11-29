@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from modules import docker_mgr
+from modules import dashboard, docker_mgr
 
 
 def install_containers(monkeypatch, tmp_path, items):
@@ -90,6 +90,22 @@ def test_discovery_includes_external_projects(monkeypatch, tmp_path):
     install_containers(monkeypatch, tmp_path, [container('web', 'demo', str(base), str(tmp_path))])
     monkeypatch.setattr(docker_mgr, '_compose_running', lambda path: True)
     assert any(p['name'] == 'demo' for p in docker_mgr.list_compose_projects())
+
+
+@pytest.mark.parametrize("running", [True, False])
+def test_saved_external_compose_tile_is_visible(monkeypatch, tmp_path, running):
+    base = tmp_path / 'compose.yaml'
+    base.write_text('services: {web: {image: nginx}}\n')
+    web = container('web', 'demo', str(base), str(tmp_path))
+    web.attrs['State']['Running'] = running
+    install_containers(monkeypatch, tmp_path, [web])
+    monkeypatch.setattr(dashboard, "COMPOSE_DIR", docker_mgr.COMPOSE_DIR)
+    monkeypatch.setattr(dashboard, "DASH_FILE", str(tmp_path / "dashboard.json"))
+
+    assert dashboard.add_tile("compose", "compose:demo", "Demo", port=8080)["ok"]
+    assert dashboard._load()["tiles"][0]["id"] == "compose:demo"
+    (tile,) = dashboard.get_dashboard()["tiles"]
+    assert (tile["id"], tile["port"], tile["running"]) == ("compose:demo", 8080, running)
 
 
 def test_structured_conversion_preserves_nested_fields_and_types():

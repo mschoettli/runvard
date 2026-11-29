@@ -15179,11 +15179,10 @@ window.openPortsView=()=>{
 };
 
 window.appAddToDashboard=async id=>{
+  const a=appById(id);
+  if(!a)return;
   try{
-    const [a,d]=await Promise.all([
-      api('/apps/get?app_id='+encodeURIComponent(id)),
-      api('/dashboard')
-    ]);
+    const d=await api('/dashboard');
     if((d.tiles||[]).some(t=>t.id===id)){
       toast(uiText('Already on dashboard'));
       return;

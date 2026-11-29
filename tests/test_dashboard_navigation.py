@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from modules import dashboard
+from modules import apps, dashboard
 
 
 @pytest.mark.parametrize("tile_id,ports,expected", [
@@ -34,6 +34,22 @@ def test_compose_tile_keeps_saved_port_if_compose_has_no_resolvable_port(monkeyp
         {"id": "compose:example", "type": "compose", "port": 8088},
     ]})
     assert dashboard.get_dashboard()["tiles"][0]["port"] == 8088
+
+
+def test_saved_catalog_tile_is_visible_with_separate_dashboard_data_dir(monkeypatch, tmp_path):
+    app_dir = tmp_path / "catalog-apps" / "jellyfin"
+    app_dir.mkdir(parents=True)
+    (app_dir / "docker-compose.yml").write_text("services: {}")
+    data_dir = tmp_path / "settings"
+    monkeypatch.setattr(apps, "APPS_DIR", str(app_dir.parent))
+    monkeypatch.setattr(dashboard, "APPS_DIR", str(data_dir / "apps"))
+    monkeypatch.setattr(dashboard, "DASH_FILE", str(data_dir / "dashboard.json"))
+    monkeypatch.setattr(dashboard, "_compose_running", lambda *args: True)
+
+    assert dashboard.add_tile("app", "jellyfin", "Jellyfin", port=8096)["ok"]
+    assert dashboard._load()["tiles"][0]["id"] == "jellyfin"
+    (tile,) = dashboard.get_dashboard()["tiles"]
+    assert (tile["id"], tile["port"], tile["running"]) == ("jellyfin", 8096, True)
 
 
 def test_dashboard_click_and_open_share_navigation_and_handle_missing_ports():
