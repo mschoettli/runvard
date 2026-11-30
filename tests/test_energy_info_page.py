@@ -18,8 +18,7 @@ def test_energy_info_uses_modern_lightweight_power_guide_layout():
     assert 'class="hero-kicker"' in html
 
 
-def test_power_tab_opens_energy_info_in_a_new_tab():
-    index_html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
-
-    assert "window.open('/static/energy-info.html','_blank','noopener')" in index_html
-    assert "location.href='/static/energy-info.html'" not in index_html
+def test_energy_guide_brand_returns_home_in_standalone_mode():
+    html = ENERGY_INFO.read_text(encoding="utf-8")
+    assert '<a class="brand-name" id="runvard-home">RUNVARD</a>' in html
+    assert "if (window.isRunvardStandalone?.()) document.getElementById('runvard-home').href = '/';" in html

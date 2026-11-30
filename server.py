@@ -563,6 +563,10 @@ def vm_console_page(name: str, user: str = Depends(require_admin)):
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Runvard</title>
+<link rel="manifest" href="/static/manifest.webmanifest">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<script src="/static/pwa.js"></script>
 <script src="/static/vm-console-i18n.js"></script>
 <link rel="icon" type="image/png" href="/static/runvard-icon.png">
 <style>
@@ -585,7 +589,7 @@ button:hover{{background:rgba(122,74,255,.12);border-color:rgba(122,74,255,.35);
   <span class="name" id="vm-name"></span>
   <button id="scale" type="button" onclick="toggleScale()" data-label="fit"></button>
   <button type="button" onclick="connect()" data-label="reconnect"></button>
-  <button type="button" onclick="window.close()" data-label="close"></button>
+  <button type="button" onclick="if (window.isRunvardStandalone?.()) location.assign('/'); else window.close()" data-label="close"></button>
   <span id="status" class="status"><span class="dot"></span><span id="status-copy"></span></span>
 </div>
 <div id="screen" class="fit"></div>
@@ -748,6 +752,10 @@ def btop_page(user: str = Depends(auth)):
     return """<!DOCTYPE html>
 <html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>btop – runvard</title>
+<link rel="manifest" href="/static/manifest.webmanifest">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<script src="/static/pwa.js"></script>
 <link rel="icon" type="image/svg+xml" href="/static/btop-icon.svg">
 <link rel="stylesheet" href="/static/vendor/xterm-5.3.0/xterm.css">
 <script src="/static/vendor/xterm-5.3.0/xterm.js"></script>
@@ -756,7 +764,9 @@ def btop_page(user: str = Depends(auth)):
 <style>
 *{margin:0;padding:0;box-sizing:border-box}
 html,body{width:100%;height:100%;background:#0a0810;overflow:hidden}
-#t{width:100%;height:100vh}
+body{display:flex;flex-direction:column}
+#runvard-home{position:relative;z-index:11;align-self:flex-start;padding:6px 12px;color:#e2e8f0;font:600 14px/24px system-ui,sans-serif}
+#t{width:100%;flex:1;min-height:0}
 #msg{position:fixed;inset:0;display:none;align-items:center;justify-content:center;flex-direction:column;gap:14px;background:rgba(10,8,16,.85);backdrop-filter:blur(4px);color:#e2e8f0;font-family:'JetBrains Mono',monospace;text-align:center;padding:24px;z-index:10}
 #msg.show{display:flex}
 #msg .ic{font-size:34px}
@@ -766,9 +776,11 @@ html,body{width:100%;height:100%;background:#0a0810;overflow:hidden}
 ::-webkit-scrollbar{width:5px;height:5px}::-webkit-scrollbar-track{background:transparent}::-webkit-scrollbar-thumb{background:rgba(139,92,246,.3);border-radius:3px}::-webkit-scrollbar-thumb:hover{background:rgba(139,92,246,.6)}
 </style>
 </head><body>
+<a id="runvard-home" href="/" hidden><span aria-hidden="true">←</span> Runvard</a>
 <div id="t"></div>
 <div id="msg"><div class="ic">⚠️</div><div class="tx" id="msg-tx"></div><button onclick="location.reload()">↻ Neu laden</button></div>
 <script>
+if (window.isRunvardStandalone?.()) document.getElementById('runvard-home').hidden = false;
 const THEME={
   background:'#0a0810',foreground:'#e2e8f0',cursor:'#a78bfa',
   cursorAccent:'#0a0810',selectionBackground:'rgba(139,92,246,.35)',

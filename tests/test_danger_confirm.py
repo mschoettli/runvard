@@ -356,6 +356,7 @@ def test_vm_console_page_renders_for_admin(monkeypatch):
     assert 'const VM_NAME="debian-vm";' in response.text
     assert "/static/vm-console-i18n.js" in response.text
     assert "/ws/vnc?name=" in response.text
+    assert 'onclick="if (window.isRunvardStandalone?.()) location.assign(\'/\'); else window.close()"' in response.text
 
 
 def test_vm_console_page_rejects_bad_name(monkeypatch):

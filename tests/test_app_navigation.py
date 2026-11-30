@@ -5,6 +5,39 @@ from pathlib import Path
 import pytest
 
 
+@pytest.mark.parametrize("standalone", [True, False])
+def test_internal_pages_use_the_app_window_when_standalone(standalone):
+    index = (Path(__file__).resolve().parents[1] / "static/index.html").read_text()
+    handlers = re.findall(r'onclick="([^"]*\'(?:/network-map|/static/energy-info\.html)\'[^"]*)"', index)
+    assert len(handlers) == 3  # Both network-map buttons and the energy guide.
+    helpers = re.findall(r"^function (?:openRunvardPage|openBtop)\(.*?^\}", index, re.M | re.S)
+    console = re.search(r"^window\.vmConsole=.*?^\};", index, re.M | re.S).group()
+    guide = re.search(r'<a class="server-connection-guide-link"[^>]*>', index).group()
+    script = f"""
+const assert = require('node:assert/strict');
+const window = globalThis;
+const standalone = {str(standalone).lower()};
+const opened = [], visited = [];
+window.isRunvardStandalone = () => standalone;
+window.location = {{assign(url) {{visited.push(url);}}}};
+window.open = (url, target) => {{opened.push([url, target]); return {{focus() {{}}}};}};
+function closeUserMenu() {{}}
+{chr(10).join(helpers)}
+{console}
+{chr(10).join(handler + ';' for handler in handlers)}
+openBtop();
+vmConsole('debian server');
+const paths = ['/network-map', '/network-map', '/static/energy-info.html', '/btop', '/vm-console?name=debian%20server'];
+assert.deepEqual(visited, standalone ? paths : []);
+assert.deepEqual(opened, standalone ? [] : paths.map((url, i) => [url, i === 4 ? 'runvard-vm-debian_server' : '_blank']));
+const link = `{guide}`;
+assert.equal((link.match(/target="([^"]+)"/) || [,'_self'])[1], standalone ? '_self' : '_blank');
+assert.match(link, /rel="noopener noreferrer"/);
+"""
+    result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
 @pytest.mark.parametrize("blocked", [True, False])
 def test_app_open_never_replaces_current_tab(blocked):
     index = (Path(__file__).resolve().parents[1] / "static/index.html").read_text()

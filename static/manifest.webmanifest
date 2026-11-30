@@ -1,0 +1,14 @@
+{
+  "id": "/",
+  "name": "Runvard",
+  "short_name": "Runvard",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#edf4fb",
+  "theme_color": "#edf4fb",
+  "icons": [
+    { "src": "/static/brand/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/static/brand/icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

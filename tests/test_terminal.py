@@ -7,6 +7,15 @@ from modules import terminal
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_standalone_btop_has_a_return_link_above_the_terminal():
+    from server import btop_page
+
+    html = btop_page()
+    assert '<a id="runvard-home" href="/" hidden>' in html
+    reveal = "if (window.isRunvardStandalone?.()) document.getElementById('runvard-home').hidden = false;"
+    assert html.index(reveal) < html.index("fit.fit()")
+
+
 def test_terminal_uses_random_isolated_tmux_session(monkeypatch, tmp_path):
     monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/tmux" if name == "tmux" else None)
     rcfile = tmp_path / "terminal.bashrc"

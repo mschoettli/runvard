@@ -4,6 +4,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>runvard · Energie-Info</title>
+<link rel="manifest" href="/static/manifest.webmanifest">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<script src="/static/pwa.js"></script>
 <link rel="icon" type="image/png" href="/static/runvard-icon.png">
 <link rel="apple-touch-icon" href="/static/runvard-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -95,7 +99,7 @@ body{font-family:'Plus Jakarta Sans',sans-serif;background:radial-gradient(circl
   <div class="brand" aria-label="RUNVARD debian">
     <div class="brand-mark" aria-hidden="true">⚡</div>
     <div class="brand-copy">
-      <div class="brand-name">RUNVARD</div>
+      <a class="brand-name" id="runvard-home">RUNVARD</a>
       <div class="brand-system">debian · power guide</div>
     </div>
   </div>
@@ -107,6 +111,7 @@ body{font-family:'Plus Jakarta Sans',sans-serif;background:radial-gradient(circl
 
 <main class="container" id="page"></main>
 <script>
+if (window.isRunvardStandalone?.()) document.getElementById('runvard-home').href = '/';
 const LANGUAGES=[
   {code:'de',name:'Deutsch'},
   {code:'en',name:'English'},

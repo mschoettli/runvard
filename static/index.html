@@ -4,6 +4,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>runvard</title>
+<link rel="manifest" href="/static/manifest.webmanifest">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<script src="/static/pwa.js"></script>
 <link rel="icon" type="image/png" sizes="32x32" href="/static/brand/icon-32.png"><link rel="icon" href="/static/brand/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/static/brand/icon-180.png">
 <script>
@@ -1095,7 +1099,7 @@ body:not(.dashboard-admin) .dash-add-btn{display:none}
     </div>
   </div>
   <div class="topright">
-    <button class="bg-btn-icon network-map-toplink desktop-header-action" onclick="window.open('/network-map','_blank','noopener')" data-i18n="networkMap"></button>
+    <button class="bg-btn-icon network-map-toplink desktop-header-action" onclick="openRunvardPage('/network-map')" data-i18n="networkMap"></button>
     <button class="bg-btn-icon ports-toplink desktop-header-action" onclick="openPortsView()" title="Ports">ports</button>
     <button class="bg-btn-icon desktop-header-action" onclick="openBtop()" title="btop – System Monitor" style="font-size:11px;font-weight:600;letter-spacing:.03em">btop</button>
     <button class="bg-btn-icon desktop-header-action" onclick="toggleBgPanel()" data-i18n-title="backgroundTitle" title="Hintergrund" style="font-size:14px">⬡</button>
@@ -1109,7 +1113,7 @@ body:not(.dashboard-admin) .dash-add-btn{display:none}
         <div class="um-head" id="um-head">…</div>
         <div class="mobile-header-tools" aria-label="Tools">
           <button class="um-action" type="button" onclick="closeUserMenu();openPortsView()"><span aria-hidden="true">▦</span><span>Ports</span></button>
-          <button class="um-action" type="button" onclick="closeUserMenu();window.open('/network-map','_blank','noopener')"><span aria-hidden="true">⌘</span><span data-i18n="networkMap"></span></button>
+          <button class="um-action" type="button" onclick="closeUserMenu();openRunvardPage('/network-map')"><span aria-hidden="true">⌘</span><span data-i18n="networkMap"></span></button>
           <button class="um-action" type="button" onclick="closeUserMenu();openBtop()"><span aria-hidden="true">▥</span><span>btop</span></button>
           <button class="um-action" type="button" onclick="closeUserMenu();toggleBgPanel()"><span aria-hidden="true">⬡</span><span data-i18n="backgroundTitle">Hintergrund</span></button>
         </div>
@@ -9563,7 +9567,7 @@ window.openServerTypePicker=()=>{
     <div class="server-type-divider">
       <span>${esc(fedText('statusAndLinks'))}</span>
       <span class="server-type-divider-line" aria-hidden="true"></span>
-      <a class="server-connection-guide-link" href="/static/server-connection-guide.html" target="_blank" rel="noopener noreferrer">${esc(fedText('connectionGuide'))}</a>
+      <a class="server-connection-guide-link" href="/static/server-connection-guide.html" target="${window.isRunvardStandalone()?'_self':'_blank'}" rel="noopener noreferrer">${esc(fedText('connectionGuide'))}</a>
     </div>
     <div class="server-type-external-grid">${choices.slice(1).map(choice=>serverTypeChoiceHtml(choice)).join('')}</div>`;
   openFormOverlay('.server-type-choice');
@@ -12594,6 +12598,10 @@ window.vmForceOffConfirm=name=>confirmDelete('Force power off',`Power off VM "${
 
 window.vmConsole=name=>{
   const url='/vm-console?name='+encodeURIComponent(name);
+  if(window.isRunvardStandalone()){
+    location.assign(url);
+    return;
+  }
   const target='runvard-vm-'+String(name||'console').replace(/[^A-Za-z0-9_-]/g,'_');
   const win=window.open(url,target,'width=1280,height=820,resizable=yes,scrollbars=no');
   if(win)win.focus();
@@ -13958,7 +13966,7 @@ async function renderPower(body){
   const tunedActive=tuned.available?(tuned.active||'None'):'Unavailable';
   const activeProfile=profiles.available?ppActive:tunedActive;
   const inhibitorRows=(inhibitors.inhibitors||[]).map(x=>`<tr><td>${esc(x.who||'-')}</td><td class="mono">${esc(x.what||'-')}</td><td>${esc(x.why||'-')}</td><td class="mono">${esc(x.pid||'-')}</td></tr>`).join('');
-  body.innerHTML=viewIntro('Power','Control Debian/systemd power actions, profiles and idle behavior.', `<button class="btn" onclick="window.open('/static/energy-info.html','_blank','noopener')">Energy info</button>`)
+  body.innerHTML=viewIntro('Power','Control Debian/systemd power actions, profiles and idle behavior.', `<button class="btn" onclick="openRunvardPage('/static/energy-info.html')">Energy info</button>`)
     +`<div class="nx-summary-grid">
       ${summaryCard('Current state','Online','Server is running')}
       ${summaryCard('Scheduled power action',powerScheduledText(status.scheduled),status.scheduled?'Can be canceled':'No shutdown queued')}
@@ -15194,9 +15202,13 @@ window.appAddToDashboard=async id=>{
   }catch(e){toast('Error: '+e.message,'error');}
 };
 
-// ═══ btop ═══
+function openRunvardPage(url){
+  if(window.isRunvardStandalone())location.assign(url);
+  else window.open(url,'_blank','noopener');
+}
+
 function openBtop(){
-  window.open('/btop', '_blank');
+  openRunvardPage('/btop');
 }
 
 // ═══ Dashboard ═══
