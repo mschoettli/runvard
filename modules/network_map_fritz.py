@@ -74,7 +74,7 @@ def parse_topology(report, hosts, existing, gateway_ip):
              'network':'lan', 'status':old.get('status','unknown'), 'kind':old.get('kind','device')}
         ip = host.get('ip') or old.get('ip')
         if ip: d['ip'] = ip
-        if ip == gateway_ip: d.update(gateway=True, kind='router')
+        if host.get('ip') == gateway_ip: d.update(gateway=True, kind='router')
         devices.append(d)
         for interface in node.get('node_interfaces', []):
             if isinstance(interface, dict):

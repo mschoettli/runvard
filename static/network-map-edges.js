@@ -85,14 +85,21 @@
   const onDifferentRows = from.bottom <= to.top || to.bottom <= from.top;
   const pairs = onDifferentRows ? [vertical, horizontal] : [horizontal, vertical];
   pairs.push(['left', 'left'], ['right', 'right'], ['top', 'top'], ['bottom', 'bottom']);
-  const firstGroup = groups.get(stage.deviceGroups?.[edge.source]);
-  const lastGroup = groups.get(stage.deviceGroups?.[edge.target]);
-  // Small fixed offsets keep reported and manually annotated links individually visible.
-  const offset = edge.origin === 'manual' ? 5 : edge.origin === 'zigbee' ? -4 : 0;
+  const sections = stage.sectionOf || stage.deviceGroups;
+  const firstGroup = groups.get(sections?.[edge.source]);
+  const lastGroup = groups.get(sections?.[edge.target]);
+  const baseOffset = edge.origin === 'manual' ? 5 : edge.origin === 'zigbee' ? -4 : 0;
+  function offset(card, other, side) {
+   if (!stage.sectionOf) return baseOffset;
+   // Separate the two branches below a parent; keep each child's entry centered.
+   if (side !== 'bottom' || other.top <= card.top) return 0;
+   const distance = (other.left + other.right - card.left - card.right) / 2;
+   return Math.max(-24, Math.min(24, Math.round(distance / 7)));
+  }
   let fallback;
   for (const [first, last] of pairs) {
-   const [start, a] = port(from, first, offset);
-   const [finish, b] = port(to, last, offset);
+   const [start, a] = port(from, first, offset(from, to, first));
+   const [finish, b] = port(to, last, offset(to, from, last));
    function clear(via) {
     const points = [a, ...via, b];
     for (let i = 1; i < points.length; i++) {
@@ -147,7 +154,7 @@
   for (const edge of edges) {
    const from = cards.get(edge.source), to = cards.get(edge.target);
    if (!from || !to || from === to) continue;
-   const key = JSON.stringify([edge.origin, ...[edge.source, edge.target].sort()]);
+   const key = edge.key || JSON.stringify([edge.origin, ...[edge.source, edge.target].sort()]);
    if (rendered.has(key)) continue;
    rendered.add(key);
    result.push({edge, path: route(from, to, stage, edge, groups, blocked)});

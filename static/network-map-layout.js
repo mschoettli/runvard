@@ -34,32 +34,62 @@
   endpoint: {width: 152, height: 54}
  };
  const domains = ['lan', 'wlan', 'zigbee', 'unknown'];
+ const compareIds = new Intl.Collator('en', {numeric:true}).compare;
+
+ // Keep a single physical/logical neighbor pair, even if multiple sources or both
+ // mesh directions describe it. The orientation of every signal sample is retained.
+ function collectLinks(byId, edges) {
+  const pairs = new Map();
+  for (const edge of edges) {
+   const {source, target} = edge;
+   if (source === target || !byId.has(source) || !byId.has(target)) continue;
+   const key = JSON.stringify([source, target].sort());
+   if (!pairs.has(key)) pairs.set(key, {key, reports: []});
+   pairs.get(key).reports.push(edge);
+  }
+  const priority = {manual: 0, fritz: 1, zigbee: 2};
+  return [...pairs.values()].map(({key, reports}) => {
+   reports.sort((a, b) => (priority[a.origin] ?? 3) - (priority[b.origin] ?? 3)
+    || String(a.source).localeCompare(String(b.source)) || String(a.target).localeCompare(String(b.target)));
+   const primary = reports[0], origins = [...new Set(reports.map(e => e.origin))];
+   const type = reports.map(e => e.origin === 'zigbee' ? 'zigbee' : e.type)
+    .find(value => ['lan', 'wlan', 'zigbee'].includes(value)) || 'unknown';
+   const directions = [];
+   for (const {source, target, lqi} of reports) {
+    if (Number.isFinite(lqi) && !directions.some(v => v.source === source && v.target === target && v.lqi === lqi))
+     directions.push({source, target, lqi});
+   }
+   return {key, source:primary.source, target:primary.target, origin:primary.origin, type, origins, directions};
+  }).sort((a,b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+ }
 
  function infrastructureKind(device) {
   const kind = String(device.kind || '').toLowerCase();
   if (device.network === 'zigbee') {
    return ['coordinator', 'router'].includes(kind) ? kind : 'endpoint';
   }
-  if (['router', 'repeater', 'switch', 'bridge'].includes(kind)) return kind;
-  if (['ap', 'accesspoint', 'access_point'].includes(kind)) return 'repeater';
+  if (['repeater', 'switch', 'bridge'].includes(kind)) return kind;
+  if (['ap', 'accesspoint', 'access_point', 'access point'].includes(kind)) return 'accesspoint';
   const model = String(device.model || '');
   const identity = model + ' ' + (device.name || '');
-  if (/FRITZ!\s*Repeater|\bmesh repeater\b|\baccess point\b/i.test(identity)) return 'repeater';
+  if (/FRITZ!\s*Repeater|\bmesh repeater\b/i.test(identity)) return 'repeater';
+  if (/\baccess[ -]?point\b/i.test(identity)) return 'accesspoint';
   if (/\b(ethernet|network|managed|unmanaged|gigabit|poe)[ -]+switch\b|\bTL-SG\d/i.test(identity)) return 'switch';
   if (/^switch$/i.test(model)) return 'switch';
-  if (/FRITZ!Box/i.test(identity)) return 'router';
+  if (kind === 'router' || /FRITZ!Box/i.test(identity)) return 'router';
   return 'endpoint';
  }
 
  function classifyTopology(devices, edges) {
   const byId = new Map(devices.map(device => [device.id, device]));
-  const gateway = devices.find(device => device.gateway) ||
-   devices.find(device => device.network !== 'zigbee' && /FRITZ!Box/i.test(device.model || device.name || ''));
+  // A FRITZ!Box model also occurs as a secondary router. Only the confirmed
+  // gateway can anchor a gateway path.
+  const gateway = devices.find(device => device.gateway);
   const deviceGroups = Object.create(null), deviceRoles = Object.create(null), deviceKinds = Object.create(null);
   const neighbors = new Map(devices.map(device => [device.id, new Set()]));
   const connectionTypes = new Map();
-  for (const edge of edges) {
-   if (edge.source === edge.target || !byId.has(edge.source) || !byId.has(edge.target)) continue;
+  const links = collectLinks(byId, edges);
+  for (const edge of links) {
    neighbors.get(edge.source).add(edge.target);
    neighbors.get(edge.target).add(edge.source);
    if (edge.type === 'lan' || edge.type === 'wlan') connectionTypes.set(edge.target, edge.type);
@@ -76,23 +106,35 @@
   }
 
   // Give genuine neighbors a common branch order, even when a later filter hides their parent.
-  const depth = new Map(), order = new Map();
-  const visit = roots => {
+  const depth = new Map(), order = new Map(), parents = new Map();
+  const sectionOf = Object.create(null);
+  for (const d of devices) {
+   const linked = neighbors.get(d.id).size > 0;
+   if (d.network === 'zigbee' && (linked || deviceKinds[d.id] === 'coordinator')) sectionOf[d.id] = 'zigbee';
+   else sectionOf[d.id] = linked || d.id === gateway?.id ? 'network' : 'unknown';
+  }
+  const anchors = devices.filter(d => ['gateway','coordinator'].includes(deviceKinds[d.id]))
+   .map(d => d.id).sort();
+  const kindOrder = {gateway:0, coordinator:0, switch:1, router:2, bridge:3, accesspoint:4, repeater:5, endpoint:6};
+  const byRole = (a,b) => kindOrder[deviceKinds[a]] - kindOrder[deviceKinds[b]] || (a < b ? -1 : a > b ? 1 : 0);
+  const visit = (roots, stayInNetwork = false) => {
    const queue = [];
    for (const id of roots) {
-    if (!depth.has(id)) { depth.set(id, 0); queue.push(id); }
+    if (!depth.has(id)) { depth.set(id, 0); parents.set(id, null); queue.push(id); }
    }
    for (let i = 0; i < queue.length; i++) {
     const id = queue[i];
     order.set(id, order.size);
-    for (const other of neighbors.get(id)) {
+    for (const other of [...neighbors.get(id)].sort(byRole)) {
      if (depth.has(other)) continue;
+     if (stayInNetwork && (byId.get(other).network === 'zigbee') !== (byId.get(id).network === 'zigbee')) continue;
      depth.set(other, depth.get(id) + 1);
+     parents.set(other, id);
      queue.push(other);
     }
    }
   };
-  visit(devices.filter(d => ['gateway', 'coordinator'].includes(deviceKinds[d.id])).map(d => d.id));
+  visit(anchors, true);
   for (const device of devices) {
    if (deviceRoles[device.id] === 'infrastructure' && !depth.has(device.id)) visit([device.id]);
   }
@@ -100,7 +142,15 @@
   for (const device of devices) {
    if (!depth.has(device.id) && neighbors.get(device.id).size) visit([device.id]);
   }
-  return {gateway: gateway?.id, deviceGroups, deviceRoles, deviceKinds, neighbors, depth, order};
+  const anchorSet = new Set(anchors);
+  function pathTo(id) {
+   if (!parents.has(id)) return [];
+   const path = [];
+   for (let cursor = id; cursor != null; cursor = parents.get(cursor)) path.push(cursor);
+   return anchorSet.has(path[path.length - 1]) ? path.reverse() : [];
+  }
+  return {gateway: gateway?.id, deviceGroups, deviceRoles, deviceKinds, neighbors, depth, order,
+   links, linkByKey:new Map(links.map(link => [link.key, link])), parents, sectionOf, pathTo};
  }
 
  function withinLane(a, b) {
@@ -229,7 +279,159 @@
   return stage;
  }
 
- const api = {layoutNetwork, classifyTopology, layoutGroups};
+ const topologyCardSize = {
+  gateway: {width: 224, height: 84},
+  infrastructure: {width: 200, height: 76},
+  endpoint: {width: 200, height: 72}
+ };
+ const compactTopologyCardSize = {
+  gateway: {width: 184, height: 80},
+  infrastructure: {width: 178, height: 74},
+  endpoint: {width: 162, height: 66}
+ };
+
+ // An observed breadth-first tree controls card placement only. All measured
+ // links, including additional mesh links and cycles, stay in topology.links.
+ function topologyRows(ids, topology) {
+  const visible = new Set(ids), levels = new Map(), children = new Map(), rows = [];
+  for (const id of ids) {
+   const parent = topology.parents.get(id);
+   const level = visible.has(parent) ? levels.get(parent) + 1 : 0;
+   levels.set(id, level);
+   if (!rows[level]) rows[level] = [];
+   rows[level].push(id);
+   if (visible.has(parent)) {
+    if (!children.has(parent)) children.set(parent, []);
+    children.get(parent).push(id);
+   }
+  }
+  return {rows, children};
+ }
+
+ function positionSection(ids, section, stage, topology) {
+  const {rows, children} = topologyRows(ids, topology);
+  const gap = 20, inset = 14;
+  const innerWidth = section.width - inset * 2;
+  const cardWidth = ids.reduce((largest,id) => Math.max(largest,stage.sizes[id].width),0);
+  const columns = Math.max(1, Math.floor((innerWidth + gap) / (cardWidth + gap)));
+  stage.columns = Math.max(stage.columns, columns);
+  let y = section.contentTop;
+
+  // When the branches fit, give each terminal branch one lane. Its parent is
+  // centered over exactly its own children, even for an unbalanced tree.
+  const span = new Map();
+  for (let i = ids.length - 1; i >= 0; i--) {
+   const id = ids[i], family = children.get(id);
+   span.set(id, family ? family.reduce((n, child) => n + span.get(child), 0) : 1);
+  }
+  const laneCount = rows[0].reduce((n, id) => n + span.get(id), 0);
+  const treeFits = section.network !== 'unknown' && laneCount <= columns;
+  const startLane = new Map();
+  function assignLanes(family, start) {
+   for (const id of family) {
+    startLane.set(id, start);
+    start += span.get(id);
+   }
+  }
+  if (treeFits) assignLanes(rows[0], 0);
+  for (const row of rows) {
+   for (let at = 0; at < row.length; at += columns) {
+    const batch = row.slice(at, at + columns);
+    const gridWidth = batch.length * cardWidth + (batch.length - 1) * gap;
+    const gridLeft = section.network === 'unknown' ? section.x + inset : section.x + (section.width - gridWidth) / 2;
+    let rowHeight = 0;
+    for (const [index, id] of batch.entries()) {
+     const size = stage.sizes[id];
+     let center = gridLeft + index * (cardWidth + gap) + cardWidth / 2;
+     if (treeFits) {
+      // Restrict the separation of a tiny tree on a very wide monitor.
+      const treeWidth = Math.min(innerWidth, laneCount * (cardWidth + 100));
+      const laneWidth = treeWidth / laneCount;
+      center = section.x + (section.width - treeWidth) / 2 + (startLane.get(id) + span.get(id) / 2) * laneWidth;
+      if (children.has(id)) assignLanes(children.get(id), startLane.get(id));
+     }
+     stage.positions[id] = {x: Math.round(center - size.width / 2), y};
+     rowHeight = Math.max(rowHeight, size.height);
+    }
+    y += rowHeight + gap;
+   }
+   if (section.network !== 'unknown') y += 20;
+  }
+  return y - gap - (section.network === 'unknown' ? 0 : 20);
+ }
+
+ function applySavedPositions(devices, section, stage, bottom) {
+  const pins = new Map();
+  for (const id of section.ids) {
+   const d = devices.get(id);
+   if (d.layout_group !== stage.deviceGroups[id] || !Number.isFinite(d.x) || !Number.isFinite(d.y)) continue;
+   const rect = {x: d.x, y: d.y, ...stage.sizes[id]};
+   if (rect.x < section.x + 12 || rect.x + rect.width > section.x + section.width - 12 ||
+       rect.y < section.contentTop || rect.y + rect.height > bottom + 16) continue;
+   if (![...pins.values()].some(other => withinLane(rect, other))) pins.set(id, rect);
+  }
+  if (!pins.size) return bottom;
+  const pinned = [...pins.values()];
+  const displaced = [];
+  for (const id of section.ids) {
+   const pin = pins.get(id);
+   if (pin) {
+    stage.positions[id] = {x:pin.x, y:pin.y};
+    bottom = Math.max(bottom, pin.y + pin.height);
+   } else if (pinned.some(other => withinLane({...stage.positions[id], ...stage.sizes[id]}, other))) {
+    displaced.push(id);
+   }
+  }
+  if (displaced.length) {
+   bottom = positionSection(displaced, {...section, contentTop:bottom + 20}, stage,
+    {parents: new Map()});
+  }
+  return bottom;
+ }
+
+ function layoutTopology(shownDevices, topology, width, options = {}) {
+  width = Math.max(270, Math.floor(width));
+  const {gateway, deviceGroups, deviceRoles, deviceKinds, sectionOf} = topology;
+  const stage = {width, height: 200, positions: Object.create(null), sizes: Object.create(null),
+   groups: [], gateway, deviceGroups, deviceRoles, deviceKinds, sectionOf, columns: 1};
+  const devices = new Map(shownDevices.map(d => [d.id, d]));
+  const sections = {network: [], zigbee: [], unknown: []};
+  const cardSizes = width < 560 ? compactTopologyCardSize : topologyCardSize;
+  for (const id of devices.keys()) {
+   if (!sectionOf[id]) continue;
+   stage.sizes[id] = cardSizes[deviceRoles[id]];
+   sections[sectionOf[id]].push(id);
+  }
+  let y = 12;
+  for (const [network, members] of Object.entries(sections)) {
+   if (!members.length) continue;
+   const sorted = [...members].sort((a,b) =>
+    (topology.order.get(a) ?? Infinity) - (topology.order.get(b) ?? Infinity) ||
+    compareIds(a,b));
+   const collapsed = Boolean(options.collapsed?.has(network));
+   const cap = 64;
+   const ids = collapsed ? [] : !options.filtering && !options.expanded?.has(network) ? sorted.slice(0,cap) : sorted;
+   const section = {network, x: 10, y, width: width - 20, height: 48, contentTop: y + 56,
+    canCollapse: true, collapsed, count: sorted.length, ids, hidden: sorted.length - ids.length};
+   stage.groups.push(section);
+   if (ids.length) {
+    let bottom = positionSection(ids, section, stage, topology);
+    if (!options.filtering) bottom = applySavedPositions(devices, section, stage, bottom);
+    section.ids = [...ids].sort((a, b) => stage.positions[a].y - stage.positions[b].y ||
+     stage.positions[a].x - stage.positions[b].x);
+    if (!options.filtering && sorted.length > cap) {
+     section.control = {x: section.x + 14, y: bottom + 14, width: section.width - 28, height: 36};
+     bottom = section.control.y + section.control.height;
+    }
+    section.height = bottom - y + 16;
+   }
+   y += section.height + 18;
+  }
+  stage.height = Math.max(200, y);
+  return stage;
+ }
+
+ const api = {layoutNetwork, classifyTopology, layoutGroups, layoutTopology};
  if (typeof module !== 'undefined' && module.exports) module.exports = api;
  else root.RunvardMapLayout = api;
 })(globalThis);

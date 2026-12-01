@@ -9,6 +9,7 @@ import subprocess
 import threading
 import time
 import xml.etree.ElementTree as ET
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlsplit, urlencode
@@ -86,6 +87,27 @@ def neighbor_macs():
         return {}
 
 
+def local_gateway(probed_hosts):
+    """Read the local IPv4 routing table. An empty string denotes competing exits."""
+    try:
+        routes = json.loads(subprocess.check_output(['ip', '-j', '-4', 'route', 'show', 'default'], timeout=3))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    exits = set()
+    for route in routes:
+        if route.get('dst') != 'default' or 'linkdown' in route.get('flags', []):
+            continue
+        for hop in route.get('nexthops') or [route]:
+            if not {'dead', 'linkdown'}.intersection(hop.get('flags', [])):
+                exits.add((hop.get('gateway'), hop.get('dev')))
+    if not exits:
+        return None
+    if len(exits) > 1:
+        return ''
+    address, interface = exits.pop()
+    return address if interface and address in probed_hosts else None
+
+
 def probe(ip):
     """Small reachability probe; only explicit positive responses imply online."""
     alive = False
@@ -149,10 +171,19 @@ class NetworkMap:
         self.error = ''
         self.zerror = ''
         self.fritz_error = ''
-        self.state = {'devices': {}, 'edges': [], 'settings': {'networks': [], 'zigbee_url': ''}, 'scan_at': 0, 'mesh_at': 0, 'fritz_at': 0}
+        self._fritz_revision = 0
+        self._routing_gateway = None
+        self.state = {'devices': {}, 'edges': [], 'settings': {'networks': [], 'zigbee_url': ''},
+                      'scan_at': 0, 'mesh_at': 0, 'fritz_at': 0, 'fritz_gateway': None}
         try:
             value = json.loads(self.path.read_text())
             self.state.update({k: value[k] for k in self.state if k in value})
+            self._lan_identities(())
+            self._update_gateway()
+            archived = {key for key, device in self.state['devices'].items() if device.get('removed')}
+            if archived:
+                self.state['edges'] = [e for e in self.state['edges'] if e['origin'] != 'zigbee'
+                                       or (e['source'] not in archived and e['target'] not in archived)]
         except (OSError, ValueError):
             pass
 
@@ -162,7 +193,15 @@ class NetworkMap:
     def snapshot(self):
         with self.lock:
             result = copy.deepcopy(self.state)
-            result['devices'] = list(result['devices'].values())
+            result.pop('fritz_gateway')
+            archived = {key for key, device in result['devices'].items() if device.get('removed')}
+            result['devices'] = [d for key, d in result['devices'].items() if key not in archived]
+            if archived:
+                result['edges'] = [edge for edge in result['edges']
+                                   if edge['source'] not in archived and edge['target'] not in archived]
+                for device in result['devices']:
+                    if device.get('parent') in archived:
+                        device.pop('parent')
             result.update(scanning=self.scanning, connected=self.connected, error=self.error, zigbee_error=self.zerror, fritz_error=self.fritz_error)
             result['settings']['fritz_password_saved'] = bool(self.secrets.get('fritz').get('password'))
             result['settings']['token_saved'] = bool(self.secrets.get('zigbee').get('token'))
@@ -186,22 +225,36 @@ class NetworkMap:
             if data.get('fritz_password'):
                 if not isinstance(data['fritz_password'], str) or len(data['fritz_password']) > 2048:
                     raise ValueError('invalid_request')
+            if data.get('token'):
+                if not isinstance(data['token'], str) or len(data['token']) > 2048:
+                    raise ValueError('invalid_token')
+            host_changed = settings.get('fritz_host') != self.state['settings'].get('fritz_host')
+            if (host_changed or settings.get('fritz_user') != self.state['settings'].get('fritz_user')
+                    or data.get('fritz_password') or data.get('clear_fritz_password')):
+                self._fritz_revision += 1
+                self.fritz_error = ''
+            if data.get('fritz_password'):
                 self.secrets.set('fritz', {'password':data['fritz_password']})
             if data.get('clear_fritz_password'):
                 self.secrets.delete('fritz')
-            if 'token' in data and data['token']:
-                if not isinstance(data['token'], str) or len(data['token']) > 2048:
-                    raise ValueError('invalid_token')
+            if data.get('token'):
                 self.secrets.set('zigbee', {'token': data['token']})
             if data.get('clear_token'):
                 self.secrets.delete('zigbee')
+            if host_changed:
+                self.state['fritz_gateway'] = None
+                self.state['fritz_at'] = 0
+                self.state['edges'] = [e for e in self.state['edges'] if e['origin'] != 'fritz']
+            if settings['networks'] != self.state['settings']['networks']:
+                self._routing_gateway = None
             self.state['settings'] = settings
+            self._update_gateway()
             self.save()
 
     def edit_device(self, identity, data):
         with self.lock:
             device = self.state['devices'].get(identity)
-            if device is None:
+            if device is None or device.get('removed'):
                 raise ValueError('device_missing')
             patch = {}
             for key in ('label', 'room', 'notes', 'parent'):
@@ -224,6 +277,8 @@ class NetworkMap:
                         raise ValueError('invalid_position')
                     patch[key] = v
             parent = patch.get('parent', device.get('parent', ''))
+            if patch.get('parent') and self.state['devices'].get(parent, {}).get('removed'):
+                raise ValueError('invalid_parent')
             seen = {identity}
             cursor = parent
             while cursor:
@@ -237,17 +292,97 @@ class NetworkMap:
                 self.state['edges'].append({'source': parent, 'target': identity, 'origin': 'manual', **({'type':device['connection_type']} if device.get('connection_type') else {})})
             self.save()
 
+    def _lan_identities(self, observations):
+        """Index stable IDs and reconcile IP-only records only at unambiguous addresses."""
+        devices = self.state['devices']
+        stored = [d for d in devices.values() if d.get('network') == 'lan']
+        ids_by_mac, ids_by_ip = {}, defaultdict(set)
+        for item in [*stored, *observations]:
+            address = (item.get('mac') or '').lower().replace('-', ':')
+            if address:
+                identity = ids_by_mac.setdefault(address, item.get('id') or 'lan:' + address)
+                if item.get('ip'):
+                    ids_by_ip[item['ip']].add(identity)
+
+        aliases = {}
+        for record in stored:
+            candidates = ids_by_ip.get(record.get('ip'), ())
+            if record.get('mac') or len(candidates) != 1:
+                continue
+            identity, = candidates
+            if identity != record['id']:
+                aliases[record['id']] = identity
+                stable = devices.setdefault(identity, {})
+                for key, value in record.items():
+                    if stable.get(key) in (None, ''):
+                        stable[key] = value
+                stable['id'] = identity
+                del devices[record['id']]
+
+        if aliases:
+            for device in devices.values():
+                if device.get('parent') in aliases:
+                    device['parent'] = aliases[device['parent']]
+            # Collapsing a legacy duplicate can close a previously acyclic manual path.
+            for identity in aliases.values():
+                seen = {identity}
+                parent = devices[identity].get('parent')
+                while parent:
+                    if parent in seen:
+                        devices[identity].pop('parent', None)
+                        break
+                    seen.add(parent)
+                    parent = devices.get(parent, {}).get('parent')
+            edges, unique = [], set()
+            for edge in self.state['edges']:
+                source = aliases.get(edge['source'], edge['source'])
+                target = aliases.get(edge['target'], edge['target'])
+                key = (source, target, edge['origin'])
+                if source == target or key in unique:
+                    continue
+                if edge['origin'] == 'manual' and devices.get(target, {}).get('parent') != source:
+                    continue
+                unique.add(key)
+                edges.append(dict(edge, source=source, target=target))
+            self.state['edges'] = edges
+        return ids_by_mac, ids_by_ip
+
+    def _update_gateway(self):
+        devices = self.state['devices']
+        fritz = self.state['fritz_gateway'] or {}
+        confirmed = devices.get(fritz.get('id'))
+        if confirmed and confirmed.get('ip') != fritz.get('ip'):
+            confirmed = None
+        if self._routing_gateway is not None:
+            matches = [d for d in devices.values() if d.get('network') == 'lan' and d.get('ip')
+                       and d['ip'] == self._routing_gateway]
+            if len(matches) == 1 and (matches[0].get('status') == 'online' or matches[0] is confirmed):
+                confirmed = matches[0]
+            else:
+                confirmed = None
+        for device in devices.values():
+            if device is confirmed:
+                device['gateway'] = True
+            else:
+                device.pop('gateway', None)
+
     def ingest_fritz(self, report, hosts, gateway_ip, *, probed_hosts=None):
         with self.lock:
             devices, edges = parse_topology(report, hosts, self.state['devices'], gateway_ip)
+            self._lan_identities(devices)
+            gateways = [d for d in devices if d.get('gateway')]
+            self.state['fritz_gateway'] = {'id': gateways[0]['id'], 'ip': gateway_ip} if len(gateways) == 1 else None
             manual = {d['id'] for d in self.state['devices'].values() if d.get('parent')}
             for item in devices:
                 d = self.state['devices'].setdefault(item['id'], {})
                 if item.get('ip') != d.get('ip'):
                     # The scan preceded this address assignment reported by FRITZ!.
                     item['status'] = lan_scan_status(item.get('ip'), probed_hosts, when_probed='unknown')
+                elif 'status' in d:
+                    item['status'] = d['status']
                 if item['id'] in manual: item.pop('connection_type', None)
                 d.update(item)
+            self._update_gateway()
             self.state['edges'] = [e for e in self.state['edges'] if e['origin'] != 'fritz'] + [e for e in edges if e['target'] not in manual]
             self.state['fritz_at'] = time.time()
             self.fritz_error = ''
@@ -256,33 +391,55 @@ class NetworkMap:
     def refresh_fritz(self, *, probed_hosts=None):
         with self.lock:
             settings = dict(self.state['settings'])
-        if not settings.get('fritz_host'): return
+            if not settings.get('fritz_host'): return
+            revision = self._fritz_revision
+            try:
+                password = self.secrets.get('fritz').get('password', '')
+            except (OSError, ValueError):
+                self.fritz_error = 'fritz_failed'
+                return
         try:
-            topology, hosts = read_topology(settings['fritz_host'], settings.get('fritz_user',''), self.secrets.get('fritz').get('password',''))
-            self.ingest_fritz(topology, hosts, settings['fritz_host'], probed_hosts=probed_hosts)
+            topology, hosts = read_topology(settings['fritz_host'], settings.get('fritz_user',''), password)
+            with self.lock:
+                if revision == self._fritz_revision:
+                    self.ingest_fritz(topology, hosts, settings['fritz_host'], probed_hosts=probed_hosts)
         except Exception:
-            self.fritz_error = 'fritz_failed'
+            with self.lock:
+                if revision == self._fritz_revision:
+                    self.fritz_error = 'fritz_failed'
 
-    def merge_lan(self, found, *, probed_hosts=None):
+    def merge_lan(self, found, *, probed_hosts=None, routing_gateway=None):
         with self.lock:
+            found = list(found)
+            ids_by_mac, ids_by_ip = self._lan_identities(found)
             for d in self.state['devices'].values():
                 if d.get('network') == 'lan' and probed_hosts is not None:
                     d['status'] = lan_scan_status(d.get('ip'), probed_hosts, when_probed='offline')
-            for item in found:
-                identity = item.get('id') or 'lan:' + (item.get('mac') or item['ip'])
-                # Promote IP identity once a MAC becomes available, preserving annotations.
-                old_id = next((k for k, d in self.state['devices'].items() if k != identity and
-                               d.get('network') == 'lan' and item.get('ip') and d.get('ip') == item.get('ip') and not d.get('mac')), None)
-                if old_id:
-                    self.state['devices'][identity] = self.state['devices'].pop(old_id)
-                    for d in self.state['devices'].values():
-                        if d.get('parent') == old_id: d['parent'] = identity
-                    for e in self.state['edges']:
-                        for key in ('source', 'target'):
-                            if e[key] == old_id: e[key] = identity
+            for observation in found:
+                item = dict(observation)
+                address = (item.pop('mac', '') or '').lower().replace('-', ':')
+                if address:
+                    identity = ids_by_mac[address]
+                    item['mac'] = address
+                elif item.get('id'):
+                    identity = item['id']
+                else:
+                    ip = item['ip']
+                    candidates = ids_by_ip.get(ip, ())
+                    if len(candidates) > 1:
+                        # A reply at a reused DHCP address cannot identify its sender.
+                        for identity in candidates:
+                            if identity in self.state['devices']:
+                                self.state['devices'][identity]['status'] = 'unknown'
+                        continue
+                    identity = next(iter(candidates), 'lan:' + ip)
                 d = self.state['devices'].setdefault(identity, {})
+                if item.get('name') == item.get('ip') and d.get('name') and d['name'] != d.get('ip'):
+                    item.pop('name', None)
                 d.update(item, id=identity, network='lan', last_seen=time.time(), status='online')
             self.state['scan_at'] = time.time()
+            self._routing_gateway = routing_gateway
+            self._update_gateway()
             self.save()
 
     def scan(self):
@@ -302,7 +459,7 @@ class NetworkMap:
             macs = neighbor_macs()
             for item in found:
                 if item['ip'] in macs: item['mac'] = macs[item['ip']]
-            self.merge_lan(found, probed_hosts=hosts)
+            self.merge_lan(found, probed_hosts=hosts, routing_gateway=local_gateway(hosts))
             self.refresh_fritz(probed_hosts=hosts)
             self.error = ''
             return True
@@ -328,26 +485,35 @@ class NetworkMap:
                     identity = 'zigbee:' + str(item['ieee_address'])
                     active.add(identity)
                     d = devices.setdefault(identity, {})
+                    if d.get('removed'):
+                        d['status'] = 'unknown'
                     definition = item.get('definition') or {}
                     d.update(id=identity, network='zigbee', name=item.get('friendly_name') or item['ieee_address'],
                              ieee=item['ieee_address'], kind=item.get('type', 'EndDevice'),
                              model=definition.get('model', ''), manufacturer=definition.get('vendor', ''),
                              power_source=item.get('power_source', ''), removed=False)
                     d.setdefault('status', 'unknown')
-                for d in devices.values():
-                    if d.get('network') == 'zigbee' and d['id'] not in active:
-                        d.update(removed=True, status='offline')
+                if len(active) == len(payload):
+                    for d in devices.values():
+                        if d.get('network') == 'zigbee' and d['id'] not in active:
+                            d.update(removed=True, status='offline')
+                    self.state['edges'] = [e for e in self.state['edges'] if e['origin'] != 'zigbee'
+                                           or (e['source'] in active and e['target'] in active)]
             elif topic == 'bridge/response/networkmap' and isinstance(payload, dict):
                 graph = (payload.get('data') or {}).get('value')
-                if payload.get('status') != 'ok' or not isinstance(graph, dict):
+                if payload.get('status') != 'ok' or not isinstance(graph, dict) or not isinstance(graph.get('links'), list):
                     self.zerror = 'mesh_failed'
                     return
                 edges = []
-                for link in graph.get('links', [])[:10000]:
+                for link in graph['links'][:10000]:
+                    if not isinstance(link, dict):
+                        self.zerror = 'mesh_failed'
+                        return
                     def address(value):
                         return value.get('ieeeAddr', '') if isinstance(value, dict) else str(value)
                     source, target = 'zigbee:' + address(link.get('source')), 'zigbee:' + address(link.get('target'))
-                    if source in devices and target in devices and source != target:
+                    if (source != target and source in devices and target in devices and
+                            not devices[source].get('removed') and not devices[target].get('removed')):
                         edges.append({'source': source, 'target': target, 'origin': 'zigbee', 'lqi': link.get('linkquality')})
                 self.state['edges'] = [e for e in self.state['edges'] if e['origin'] != 'zigbee'] + edges
                 self.state['mesh_at'] = time.time()
@@ -356,7 +522,7 @@ class NetworkMap:
                 availability = topic.endswith('/availability')
                 name = topic[:-13] if availability else topic
                 for d in devices.values():
-                    if d.get('network') != 'zigbee' or d.get('name') != name: continue
+                    if d.get('network') != 'zigbee' or d.get('removed') or d.get('name') != name: continue
                     if availability:
                         value = payload.get('state') if isinstance(payload, dict) else payload
                         if value in ('online', 'offline'): d['status'] = value

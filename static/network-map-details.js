@@ -1,7 +1,7 @@
 'use strict';
 
 globalThis.RunvardMapDetails = {
-  create({getState, t, el, icon, deviceIcon, kindLabel, label, status, date, originLabel, request, refresh, onSelection, revealNode}) {
+  create({getState, getTopology, t, el, icon, deviceIcon, decorateSymbol, kindLabel, label, status, date, originLabel, groupLabel, request, refresh, onSelection, revealNode}) {
     const dialog = document.getElementById('details');
     const viewport = document.getElementById('viewport');
     const narrow = window.matchMedia('(max-width: 760px)');
@@ -22,11 +22,12 @@ globalThis.RunvardMapDetails = {
     heading.append(symbol, title, back);
     const body = el('div', 'detail-body');
     const facts = el('div', 'detail-facts');
+    const pathSection = el('section', 'detail-path');
     const connections = el('section', 'detail-connections');
     const editArea = el('div', 'detail-edit');
     const notice = el('p', 'detail-feedback hint');
     notice.setAttribute('role', 'status');
-    body.append(facts, connections, editArea, notice);
+    body.append(facts, pathSection, connections, editArea, notice);
     dialog.append(heading, body);
 
     function close() {
@@ -34,8 +35,8 @@ globalThis.RunvardMapDetails = {
       const previous = selected;
       selected = '';
       dialog.close();
-      onSelection('');
-      const node = Array.from(viewport.querySelectorAll('.node')).find(button => button.dataset.id === previous);
+      const returnId = onSelection('') || previous;
+      const node = Array.from(viewport.querySelectorAll('.node')).find(button => button.dataset.id === returnId);
       (node || viewport).focus({preventScroll: true});
     }
 
@@ -76,13 +77,22 @@ globalThis.RunvardMapDetails = {
       focused.focus({preventScroll: true});
     });
 
-    function renderFacts(device) {
+    function renderFacts(device, topology, byId, links, path) {
       const badge = el('div', 'detail-status');
       badge.append(el('i', 'status-dot ' + status(device)), el('span', '', t(status(device))));
       const kind = [kindLabel(device), device.room].filter(Boolean).join(' · ');
       facts.replaceChildren(badge, el('div', 'device-kind', kind));
+      const parentId = path.at(-2);
+      const uplink = links.find(link => parentId && (link.source === parentId || link.target === parentId));
+      const kindOfLink = uplink?.type || topology.deviceGroups[device.id];
+      const parent = byId.get(parentId);
+      const accessPoint = kindOfLink === 'wlan' && ['gateway','repeater','router','accesspoint'].includes(topology.deviceKinds[parentId]);
+      const origins = [...new Set((uplink ? [uplink] : links).flatMap(link => link.origins))];
       const values = [
         ['IP', device.ip], ['MAC', device.mac], ['IEEE', device.ieee],
+        ['connectionType', kindOfLink === 'gateway' ? null : groupLabel(kindOfLink)],
+        [accessPoint ? 'accessPoint' : 'viaDevice', parent && label(parent)],
+        ['origin', origins.length ? originLabel({origins}) : null],
         ['manufacturer', device.manufacturer], ['model', device.model],
         ['battery', device.battery == null ? null : device.battery + ' %'], ['lqi', device.linkquality],
         ['lastSeen', device.last_seen ? date(device.last_seen) : null],
@@ -96,23 +106,61 @@ globalThis.RunvardMapDetails = {
       }
     }
 
-    function renderConnections(device, state) {
+    function navigate(id) {
+      revealNode(id);
+      select(id);
+    }
+
+    function renderPath(device, byId, path, topology) {
+      const focused = pathSection.contains(document.activeElement) ? document.activeElement.dataset.stop : '';
+      const heading = el('h3','',t('connectionPath'));
+      if (!path.length) {
+        pathSection.replaceChildren(heading,el('p','hint',t('noKnownPath')));
+        return;
+      }
+      const list = el('ol');
+      let replacement;
+      for (let i=0; i<path.length; i++) {
+        const id = path[i];
+        const other = byId.get(id);
+        const row = el('li','path-stop');
+        if (i) {
+          const key = JSON.stringify([path[i-1],id].sort());
+          row.dataset.type = topology.linkByKey.get(key)?.type || 'unknown';
+        }
+        const stop = el(id === device.id ? 'span' : 'button','',label(other));
+        if (id === device.id) row.setAttribute('aria-current','true');
+        else {
+          stop.type = 'button';
+          stop.dataset.stop = id;
+          stop.onclick = () => navigate(id);
+          if (focused === id) replacement = stop;
+        }
+        row.append(stop);
+        list.append(row);
+      }
+      pathSection.replaceChildren(heading,list);
+      if (focused) (replacement || title).focus({preventScroll:true});
+    }
+
+    function renderConnections(device, devices, links) {
       const list = el('div', 'neighbors');
-      const devices = new Map(state.devices.map(other => [other.id, other]));
       const focused = connections.contains(document.activeElement) ? document.activeElement.dataset.edge : '';
       let replacement;
-      for (const edge of state.edges) {
-        if (device.id !== edge.source && device.id !== edge.target) continue;
+      for (const edge of links) {
         const other = devices.get(device.id === edge.source ? edge.target : edge.source);
         if (!other) continue;
         const link = el('button', 'neighbor');
         link.type = 'button';
-        link.dataset.edge = JSON.stringify([other.id, edge.origin]);
+        link.dataset.edge = other.id;
         const copy = el('span');
-        const description = originLabel(edge) + (edge.lqi == null ? '' : ' · LQI ' + edge.lqi);
-        copy.append(el('strong', '', label(other)), el('small', '', description));
+        copy.append(el('strong', '', label(other)), el('small', '', originLabel(edge)));
+        for (const direction of edge.directions) {
+          const values = {from:label(devices.get(direction.source)),to:label(devices.get(direction.target)),value:direction.lqi};
+          copy.append(el('small','direction-lqi',t('lqiDirection').replace(/\{(from|to|value)\}/g,(_,key) => values[key])));
+        }
         link.append(icon(deviceIcon(other)), copy);
-        link.onclick = () => { revealNode(other.id); select(other.id); };
+        link.onclick = () => navigate(other.id);
         if (link.dataset.edge === focused) replacement = link;
         list.append(link);
       }
@@ -212,11 +260,16 @@ globalThis.RunvardMapDetails = {
       const state = getState();
       const device = state.devices.find(item => item.id === selected);
       if (!device) { close(); return; }
-      symbol.replaceChildren(icon(deviceIcon(device)));
+      decorateSymbol(symbol,device);
       title.textContent = label(device);
       back.textContent = t('backToMap');
-      renderFacts(device);
-      renderConnections(device, state);
+      const topology = getTopology();
+      const byId = new Map(state.devices.map(other => [other.id,other]));
+      const path = topology.pathTo(device.id);
+      const links = topology.links.filter(link => link.source === device.id || link.target === device.id);
+      renderFacts(device,topology,byId,links,path);
+      renderPath(device,byId,path,topology);
+      renderConnections(device,byId,links);
       // Polls can update the topology while someone types or uses a native select.
       // Keep the open editor mounted until a language, device or permission change.
       const editor = editArea.querySelector('details');

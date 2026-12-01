@@ -35,16 +35,22 @@ global.document = new Element('document');
 document.getElementById = id => id === 'details' ? dialog : viewport;
 document.querySelector = selector => selector === 'dialog:modal' && dialog.modal ? dialog : null;
 global.Option = class extends Element {constructor(text, value) { super('option', '', text); this.value = value; }};
-const devices = [{id: 'a', notes: 'original', status: 'outOfScope'}, {id: 'b', status: 'online'}];
-const state = {devices, edges: [{source: 'a', target: 'b', origin: 'fritz', lqi: 0}], can_edit: true};
+const devices = [{id: 'a', network:'zigbee',kind:'Coordinator',notes: 'original', status: 'outOfScope'}, {id: 'b', network:'zigbee',status: 'online'}];
+const state = {devices, edges: [
+  {source:'a', target:'b',origin:'zigbee',lqi:0},
+  {source:'b', target:'a',origin:'zigbee',lqi:110},
+],can_edit:true};
+const topology = require('./static/network-map-layout.js').classifyTopology(devices,state.edges);
 const buttons = devices.map(device => { const button = new Element('button', 'node'); button.dataset.id = device.id; return button; });
 viewport.append(...buttons);
 require('./static/network-map-details.js');
 let locale = 'de', selected = '', fail = true, lastPatch, revealed;
 const details = RunvardMapDetails.create({
-  getState: () => state, t: key => locale + '.' + key, el: (...args) => new Element(...args),
+  getState: () => state, getTopology: () => topology,
+  t: key => key === 'lqiDirection' ? '{from} → {to} · {value}' : locale + '.' + key, el: (...args) => new Element(...args),
   icon: () => new Element('svg'), deviceIcon: () => 'device', label: d => d.id,
-  kindLabel: () => locale + '.endDevice', status: d => d.status, date: String, originLabel: e => e.origin,
+  decorateSymbol: () => {}, groupLabel: group => group,
+  kindLabel: () => locale + '.endDevice', status: d => d.status, date: String, originLabel: e => e.origins.join(','),
   onSelection: id => {selected = id;}, revealNode: id => {revealed = id;},
   request: async (action, patch) => {
     assert.equal(action, 'device');
@@ -65,12 +71,15 @@ const type = value => {
   details.select('a');
   assert(dialog.open && !dialog.modal);
   assert.equal(dialog.querySelector('.detail-status').children[1].textContent, 'de.outOfScope');
+  assert.equal(dialog.querySelectorAll('.neighbor').length, 1);
+  assert.deepEqual(dialog.querySelectorAll('.direction-lqi').map(el => el.textContent).sort(), ['a → b · 0','b → a · 110']);
   type('unsaved a');
   const original = notes();
   details.render(); assert.equal(notes(), original);
   details.select('a'); assert.equal(notes(), original);
   dialog.querySelector('.neighbor').onclick();
   assert.equal(revealed, 'b'); assert.equal(selected, 'b'); assert.equal(notes().value, '');
+  assert.equal(dialog.querySelectorAll('.path-stop').length,2);
   type('unsaved b'); details.close(); assert.equal(document.activeElement, buttons[1]);
   media.matches = true; details.select('a'); assert(dialog.modal); assert.equal(notes().value, 'unsaved a');
   locale = 'fr'; details.render(true); assert.equal(notes().value, 'unsaved a');

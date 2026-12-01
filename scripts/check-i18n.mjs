@@ -392,6 +392,10 @@ if (fs.existsSync(networkMapCatalog)) {
     if (!Object.hasOwn(maps.en || {}, key)) failures.push("network-map UI references missing key: " + key);
   }
   requirePlaceholderParity("network-map.en.resultCount", "{shown} {total}", maps.en?.resultCount);
+  requirePlaceholderParity("network-map.en.lqiDirection", "{from} {to} {value}", maps.en?.lqiDirection);
+  for (const key of ["scanUpdated", "meshUpdated"]) {
+    requirePlaceholderParity("network-map.en." + key, "{time}", maps.en?.[key]);
+  }
   for (const locale of locales) {
     const values = maps[locale] || {};
     if (values.allNetworks === values.allStatuses) {

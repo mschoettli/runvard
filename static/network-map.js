@@ -1,7 +1,7 @@
 'use strict';
 (async()=>{
  const $=id=>document.getElementById(id);
- const catalogs=await (await fetch('/static/network-map-i18n.json?v=5')).json();
+ const catalogs=await (await fetch('/static/network-map-i18n.json?v=6')).json();
  let lang;try{lang=localStorage.getItem('runvard_language');}catch(_){}
  lang=lang||document.body.dataset.defaultLang||'en';if(!catalogs[lang])lang='en';
  const t=key=>catalogs[lang][key]||catalogs[lang].error;
@@ -26,31 +26,53 @@
   refresh:['M20 7a8 8 0 1 0 1 7M20 3v5h-5']
  };
  function icon(name){const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('class','icon');svg.setAttribute('aria-hidden','true');for(const d of iconPaths[name]||iconPaths.device){const path=document.createElementNS(svg.namespaceURI,'path');path.setAttribute('d',d);svg.append(path);}return svg;}
- const kindKeys = {gateway:'gatewayRole', coordinator:'coordinator', router:'routerRole', switch:'switchRole', repeater:'repeaterRole', bridge:'bridgeRole', endpoint:'endDevice'};
- const groupKeys = {lan:'groupLan', wlan:'groupWlan', unknown:'groupUnknown'};
+ const kindKeys = {gateway:'gatewayRole', coordinator:'coordinator', router:'routerRole', switch:'switchRole', repeater:'repeaterRole', accesspoint:'accessPoint', bridge:'bridgeRole', endpoint:'endDevice'};
+ const groupKeys = {network:'topologySection', lan:'groupLan', wlan:'groupWlan', unknown:'groupUnknown',gateway:'gatewayRole'};
  const expandedGroups = new Set();
- // Keep folded groups independently for the phone accordion and the desktop map.
  const folds = new Map();
  const viewport = $('viewport');
  let state = {devices:[], edges:[], settings:{networks:[]}, can_edit:false};
  let topology = RunvardMapLayout.classifyTopology([], []);
- let stage, matches = [], filtering = false, contextId = '', selected = '', scale = 1;
+ let stage, matches = [], matchIds = new Set(), filtering = false, inspectedContext = '', selected = '', scale = 1;
+ let returnView = null, layoutWidth = 0, messageAt = 0;
+ let overviewIds = [];
+ const actions = {mesh:null, scan:null};
  let signature = null, pendingRefresh = null, dragging = false, messageKey = '';
  const label = d => d.label || d.name || d.ip || d.ieee || d.id;
  const date = value => value ? new Date(value * 1000).toLocaleString(lang) : t('never');
- const groupLabel = key => key === 'zigbee' ? 'Zigbee' : t(groupKeys[key]);
+ const groupLabel = key => key === 'zigbee' ? 'Zigbee' : t(groupKeys[key] || 'groupUnknown');
  const kindLabel = d => t(kindKeys[topology.deviceKinds[d.id]] || 'endDevice');
  const statusCode = d => ['online', 'offline', 'out_of_scope'].includes(d.status) ? d.status : 'unknown';
  const status = d => statusCode(d) === 'out_of_scope' ? 'outOfScope' : statusCode(d);
- const originLabel = e => t(e.origin === 'manual' ? 'manual' : e.origin === 'fritz' ? 'fritzOrigin' : 'zigbee');
+ const originLabel = e => (e.origins || [e.origin]).map(source => t(source === 'manual' ? 'manual' : source === 'fritz' ? 'fritzOrigin' : 'zigbee')).join(' · ');
  const foldMode = () => (viewport.clientWidth < 600 ? 'mobile' : 'desktop') + (filtering ? '-filtered' : '');
  function deviceIcon(d) {
   const kind = topology.deviceKinds[d.id];
   if (kind === 'gateway' || kind === 'switch') return kind;
   if (kind === 'coordinator' || d.network === 'zigbee' && kind === 'router') return 'zigbee';
-  if (kind === 'router' || kind === 'repeater') return 'wifi';
+  if (kind === 'router' || kind === 'repeater' || kind === 'accesspoint') return 'wifi';
   if (kind === 'bridge') return 'network';
   return d.network === 'zigbee' ? 'sensor' : d.ports?.includes(22) ? 'server' : 'device';
+ }
+ function deviceArt(d) {
+  const kind = topology.deviceKinds[d.id];
+  if (d.network === 'zigbee') return '';
+  if (kind === 'gateway') return 'router';
+  if (kind === 'switch') return 'switch';
+  if (kind === 'accesspoint' || kind === 'repeater') return 'ap';
+  if (kind === 'router') return 'router';
+  const name = [d.kind,d.model,d.name,d.label].join(' ');
+  if (/\b(nas|diskstation|qnap|synology)\b/i.test(name)) return 'nas';
+  if (/\b(printer|drucker|imprimante|stampante|impresora|impressora|laserjet|officejet)\b/i.test(name)) return 'printer';
+  if (/\b(tv|television|fernseher|téléviseur|televisore|televisor|televisão)\b/i.test(name)) return 'tv';
+  return '';
+ }
+ function decorateSymbol(element, device) {
+  element.classList.add('device-art');
+  const art = deviceArt(device);
+  if (art) element.dataset.art = art;
+  else delete element.dataset.art;
+  element.replaceChildren(icon(deviceIcon(device)));
  }
  function translate() {
   document.documentElement.lang = lang;
@@ -64,11 +86,14 @@
   $('language').setAttribute('aria-label', t('language'));
   viewport.setAttribute('aria-label', t('title'));
   viewport.title = t('mapHelp');
-  message(messageKey);
+  message(messageKey,messageAt);
  }
- function message(key) {
+ function message(key, at = 0) {
   messageKey = key;
-  $('message').textContent = key ? t(key) : '';
+  messageAt = at;
+  const time = at ? new Date(at*1000).toLocaleTimeString(lang,{hour:'2-digit',minute:'2-digit',second:'2-digit'}) : '';
+  const value = key ? t(key).replace('{time}', () => time) : '';
+  if ($('message').textContent !== value) $('message').textContent = value;
  }
  async function request(action, data = {}) {
   const r = await fetch('/api/network-map/' + action, {
@@ -88,15 +113,24 @@
    return !query || [label(d), d.name, d.ip, d.mac, d.ieee, d.room, d.manufacturer, d.model]
     .filter(Boolean).some(value => String(value).toLocaleLowerCase(lang).includes(query));
   });
-  contextId = '';
-  let shown = matches;
-  if (!query && matches.length && ['lan','wlan'].includes(network) && topology.gateway) {
-   contextId = topology.gateway;
-   shown = [state.devices.find(d => d.id === contextId), ...matches];
+  matchIds = new Set(matches.map(d => d.id));
+  const shown = new Set(matchIds);
+  if (inspectedContext && matches.length) shown.add(inspectedContext);
+  if (filtering && $('show-path').checked) {
+   for (const id of [...shown]) {
+    for (const stop of topology.pathTo(id)) shown.add(stop);
+   }
+   // Keep the visible overview as a backdrop for text searches. Dropdowns explicitly
+   // limit the scope; additional devices there must belong to a reported path.
+   if (query && matches.length && network === 'all' && reachability === 'all') {
+    for (const id of overviewIds) shown.add(id);
+   }
   }
-  stage = RunvardMapLayout.layoutGroups(shown, state.edges, viewport.clientWidth, expandedGroups, {
-   topology, filtering:filtering || !state.devices.length, collapsed:folds.get(foldMode())
-  });
+  const collapsed = new Set(folds.get(foldMode()));
+  if (selected) collapsed.delete(topology.sectionOf[selected]);
+  layoutWidth = viewport.clientWidth;
+  stage = RunvardMapLayout.layoutTopology(state.devices.filter(d => shown.has(d.id)),topology,layoutWidth,{filtering,collapsed,expanded:expandedGroups});
+  if (!filtering) overviewIds = Object.keys(stage.positions);
  }
  function transform() {
   $('world').style.width = stage.width + 'px';
@@ -109,39 +143,54 @@
  function drawEdges() {
   const svg = $('edges');
   const paths = document.createDocumentFragment();
-  for (const {edge, path} of RunvardMapEdges.routes(stage, state.edges)) {
+  for (const {edge, path} of RunvardMapEdges.routes(stage, topology.links)) {
    const line = document.createElementNS(svg.namespaceURI, 'path');
    line.setAttribute('d', path);
    line.dataset.source = edge.source;
    line.dataset.target = edge.target;
-   line.classList.add(edge.origin === 'manual' ? 'manual' : edge.origin === 'fritz' ? 'observed' : 'zigbee');
+   line.dataset.key = edge.key;
+   line.classList.add(edge.type);
    const title = document.createElementNS(svg.namespaceURI, 'title');
-   title.textContent = originLabel(edge) + (edge.lqi == null ? '' : ' · LQI ' + edge.lqi);
+   title.textContent = originLabel(edge);
    line.append(title);
    paths.append(line);
   }
   svg.replaceChildren(paths);
  }
  function highlight() {
-  const neighbors = topology.neighbors.get(selected);
+  const focus = selected || (filtering && matches.length === 1 ? matches[0].id : '');
+  const path = focus && $('show-path').checked ? topology.pathTo(focus) : [];
+  const stops = new Set(path), links = new Set();
+  for (let i=1; i<path.length; i++) links.add(JSON.stringify([path[i-1],path[i]].sort()));
   for (const node of $('nodes').querySelectorAll('.node')) {
-   const id = node.dataset.id, active = id === selected, nearby = Boolean(neighbors?.has(id));
+   const id = node.dataset.id, active = id === selected;
    node.classList.toggle('selected', active);
-   node.classList.toggle('neighbor-node', nearby);
-   node.classList.toggle('subdued', Boolean(selected) && !nearby && !active || id === contextId && !active && !nearby);
+   node.classList.toggle('path-node', stops.has(id));
+   node.classList.toggle('search-hit', filtering && matchIds.has(id));
+   node.classList.toggle('subdued', Boolean((focus || filtering) && id !== focus && !stops.has(id) && !(filtering && matchIds.has(id))));
    node.setAttribute('aria-pressed', String(active));
   }
   for (const line of $('edges').children) {
-   const active = selected && [line.dataset.source, line.dataset.target].includes(selected);
+   const active = links.has(line.dataset.key);
    line.classList.toggle('selected', Boolean(active));
-   line.classList.toggle('dim', Boolean(selected && !active));
+   line.classList.toggle('dim', Boolean(focus && !active));
   }
   // Selected wires remain visible where several routes share a corridor.
   for (const line of $('edges').querySelectorAll('.selected')) $('edges').append(line);
  }
  const details = RunvardMapDetails.create({
-  getState:() => state, t, el, icon, deviceIcon, kindLabel, label, status, date, originLabel, request, refresh,
-  onSelection:id => { selected = id; highlight(); }, revealNode:focusNode
+  getState:() => state, getTopology:() => topology, t, el, icon, deviceIcon, decorateSymbol, kindLabel, label, status, date, originLabel, groupLabel, request, refresh,
+  onSelection:id => {
+   if (!selected && id) returnView = {id, left:viewport.scrollLeft, top:viewport.scrollTop};
+   selected = id;
+   if (id) { highlight(); return; }
+   const previous = returnView;
+   inspectedContext = '';
+   returnView = null;
+   renderMap();
+   if (previous) viewport.scrollTo({left:previous.left, top:previous.top});
+   return previous?.id;
+  }, revealNode:focusNode
  });
  function rect(element, {x,y,width,height}) {
   Object.assign(element.style, {left:x+'px', top:y+'px', width:width+'px', height:height+'px'});
@@ -157,7 +206,7 @@
   head.dataset.group = group.network;
   head.style.left = group.x + 8 + 'px';
   head.style.top = group.y + 4 + 'px';
-  head.append(icon(({lan:'network',wlan:'wifi',zigbee:'zigbee',unknown:'link'})[group.network]),
+  head.append(icon(({network:'network',zigbee:'zigbee',unknown:'link'})[group.network]),
    el('span','',groupLabel(group.network)), el('span','group-count',group.count));
   if (group.canCollapse) {
    head.setAttribute('aria-expanded', String(!group.collapsed));
@@ -166,31 +215,15 @@
    head.onclick = () => {
     const collapsed = currentFolds();
     if (group.collapsed) collapsed.delete(group.network);
-    else collapsed.add(group.network);
+    else {
+     if (selected && topology.sectionOf[selected] === group.network) details.close();
+     collapsed.add(group.network);
+    }
     folds.set(foldMode(), collapsed);
     renderMap();
    };
   }
   controls.append(head);
-  if (!group.count && !group.collapsed) {
-   const empty = el('p','group-empty',t('emptyGroup'));
-   empty.style.left = group.x + 16 + 'px';
-   empty.style.top = group.contentTop + 'px';
-   controls.append(empty);
-  }
-  if (group.control) {
-   const button = el('button','group-toggle',group.hidden
-    ? '+ ' + group.hidden + ' ' + t(group.hidden === 1 ? 'moreDevice' : 'moreDevices') : t('collapseGroup'));
-   button.dataset.more = group.network;
-   button.setAttribute('aria-expanded', String(!group.hidden));
-   rect(button, group.control);
-   button.onclick = () => {
-    if (group.hidden) expandedGroups.add(group.network);
-    else expandedGroups.delete(group.network);
-    renderMap();
-   };
-   controls.append(button);
-  }
  }
  function buildNode(d) {
   const role = stage.deviceRoles[d.id], code = statusCode(d);
@@ -202,10 +235,10 @@
   node.setAttribute('aria-controls','details');
   rect(node, {...stage.positions[d.id], ...stage.sizes[d.id]});
   const symbol = el('span','node-icon');
-  symbol.append(icon(deviceIcon(d)));
+  decorateSymbol(symbol,d);
   const copy = el('span','node-copy');
-  if (role !== 'endpoint') copy.append(el('span','node-role',kindLabel(d)));
   copy.append(el('strong','',label(d)));
+  if (role !== 'endpoint') copy.append(el('span','node-role',kindLabel(d)));
   const address = [d.ip, d.room, d.ieee, d.model, d.manufacturer].find(value => value && value !== label(d));
   const secondary = el('small','node-meta');
   if (code === 'offline' || code === 'out_of_scope') {
@@ -216,14 +249,17 @@
   }
   copy.append(secondary);
   node.append(symbol,copy);
+  const description = [label(d),kindLabel(d),address,t(status(d))].filter(Boolean);
   if (state.can_edit && role !== 'gateway' && !filtering) {
    const grip = el('span','node-grip');
    grip.append(icon('grip'));
    node.append(grip);
    node.addEventListener('pointerdown', e => nodeDrag(e, node, d));
+   node.addEventListener('keydown', e => nudgeNode(e,d));
+   node.setAttribute('aria-keyshortcuts','Shift+ArrowUp Shift+ArrowDown Shift+ArrowLeft Shift+ArrowRight');
+   description.push(t('moveDeviceKeys'));
   }
-  const description = [label(d),kindLabel(d),address,t(status(d))].filter(Boolean);
-  if (d.id === contextId) {
+  if (filtering && !matchIds.has(d.id)) {
    node.classList.add('context-node');
    description.push(t('filterContext'));
   }
@@ -238,9 +274,26 @@
   const focusValue = focusKey && active.dataset[focusKey];
   layout();
   const boxes = document.createDocumentFragment(), nodes = document.createDocumentFragment();
-  for (const group of stage.groups) renderGroup(group, boxes, nodes);
-  for (const device of state.devices) {
-   if (stage.positions[device.id]) nodes.append(buildNode(device));
+  const byId = new Map(state.devices.map(device => [device.id,device]));
+  for (const group of stage.groups) {
+   renderGroup(group, boxes, nodes);
+   for (const id of group.ids) {
+    if (stage.positions[id]) nodes.append(buildNode(byId.get(id)));
+   }
+   if (group.control) {
+    const button = el('button','group-toggle',group.hidden
+     ? '+ '+group.hidden+' '+t(group.hidden === 1 ? 'moreDevice' : 'moreDevices') : t('collapseGroup'));
+    button.dataset.more = group.network;
+    button.setAttribute('aria-expanded',String(!group.hidden));
+    rect(button,group.control);
+    button.onclick = () => {
+     if (group.hidden) expandedGroups.add(group.network);
+     else expandedGroups.delete(group.network);
+     renderMap();
+     if (selected && !stage.positions[selected]) details.close();
+    };
+    nodes.append(button);
+   }
   }
   $('groups').replaceChildren(boxes);
   $('nodes').replaceChildren(nodes);
@@ -257,24 +310,49 @@
    (element || viewport).focus({preventScroll:true});
   }
  }
- function focusNode(id) {
-  if (!stage.positions[id]) {
-   $('search').value = '';
-   $('network-filter').value = $('status-filter').value = 'all';
-   layout();
-   const group = topology.deviceGroups[id], collapsed = currentFolds();
-   collapsed.delete(group);
-   expandedGroups.add(group);
-   folds.set(foldMode(),collapsed);
-   renderMap();
-  }
+ function centerNode(id) {
   const p = stage.positions[id], size = stage.sizes[id];
   if (p) viewport.scrollTo({left:(p.x+size.width/2)*scale-viewport.clientWidth/2, top:(p.y+size.height/2)*scale-viewport.clientHeight/2});
  }
+ function focusNode(id) {
+  inspectedContext = id;
+  const collapsed = currentFolds();
+  collapsed.delete(topology.sectionOf[id]);
+  if (!stage.positions[id]) expandedGroups.add(topology.sectionOf[id]);
+  folds.set(foldMode(),collapsed);
+  renderMap();
+  centerNode(id);
+ }
+ function boundedPosition(id,x,y) {
+  const group = stage.groups.find(g => g.network === topology.sectionOf[id]);
+  const size = stage.sizes[id];
+  return {
+   x:Math.max(group.x+12,Math.min(group.x+group.width-size.width-12,x)),
+   y:Math.max(group.contentTop,Math.min((group.control?.y ?? group.y+group.height)-size.height-8,y))
+  };
+ }
+ async function savePosition(device,position) {
+  const patch = {...position,layout_group:stage.deviceGroups[device.id]};
+  await request('device',{id:device.id,...patch});
+  Object.assign(device,patch);
+ }
+ async function nudgeNode(event,device) {
+  const deltas = {ArrowLeft:[-16,0],ArrowRight:[16,0],ArrowUp:[0,-16],ArrowDown:[0,16]};
+  const delta = deltas[event.key];
+  if (!event.shiftKey || !delta) return;
+  event.preventDefault();
+  if (dragging || event.repeat) return;
+  const start = stage.positions[device.id];
+  const next = boundedPosition(device.id,start.x+delta[0],start.y+delta[1]);
+  if (next.x === start.x && next.y === start.y) return;
+  dragging = true;
+  try { await savePosition(device,next); }
+  catch (err) { message(err.message); }
+  finally { dragging = false; renderMap(); }
+ }
  function nodeDrag(event, node, device) {
-  if (event.button !== 0 || event.pointerType === 'touch' && !event.target.closest('.node-grip')) return;
+  if (dragging || event.button !== 0 || event.pointerType === 'touch' && !event.target.closest('.node-grip')) return;
   event.stopPropagation();
-  const group = stage.groups.find(g => g.network === stage.deviceGroups[device.id]);
   const size = stage.sizes[device.id], start = {...stage.positions[device.id]};
   let moved = false, frame;
   const redraw = () => { drawEdges(); highlight(); frame = null; };
@@ -283,10 +361,7 @@
    const dx = (e.clientX-event.clientX)/scale, dy = (e.clientY-event.clientY)/scale;
    if (!moved && Math.abs(dx)+Math.abs(dy) < 5) return;
    moved = dragging = true;
-   const p = {
-    x:Math.max(group.x+12, Math.min(group.x+group.width-size.width-12,start.x+dx)),
-    y:Math.max(group.contentTop, Math.min((group.control?.y ?? group.y+group.height)-size.height-8,start.y+dy))
-   };
+   const p = boundedPosition(device.id,start.x+dx,start.y+dy);
    stage.positions[device.id] = p;
    rect(node,{...p,...size});
    if (!frame) frame = requestAnimationFrame(redraw);
@@ -299,11 +374,7 @@
    setTimeout(() => {node.suppressClick = false;}, 0);
    const p = stage.positions[device.id];
    try {
-    if (e.type !== 'pointercancel') {
-     const patch = {...p,layout_group:group.network};
-     await request('device',{id:device.id,...patch});
-     Object.assign(device,patch);
-    }
+    if (e.type !== 'pointercancel') await savePosition(device,p);
    } catch(err) { message(err.message); }
    finally { dragging = false; renderMap(); }
   };
@@ -343,9 +414,10 @@
  $('minus').onclick = () => zoom(1/1.15);
  $('fit').onclick = resetView;
  function filtersChanged() {
+  inspectedContext = '';
   folds.delete('mobile-filtered'); folds.delete('desktop-filtered');
   renderMap();
-  if (selected && !stage.positions[selected]) {
+  if (selected && !matchIds.has(selected)) {
    const focused = document.activeElement;
    details.close();
    focused?.focus({preventScroll:true});
@@ -353,6 +425,13 @@
   viewport.scrollTo({top:0,left:0});
  }
  $('search').oninput = $('network-filter').onchange = $('status-filter').onchange = filtersChanged;
+ $('show-path').onchange = () => {
+  renderMap();
+  if (selected && !stage.positions[selected]) {
+   details.close();
+   $('show-path').focus();
+  }
+ };
  $('clear-filters').onclick = () => {
   $('network-filter').value = $('status-filter').value = 'all';
   $('search').value = '';
@@ -370,27 +449,31 @@
   $('zigbee-url').value = state.settings.zigbee_url || (found.length === 1 ? found[0].zigbee_url : '');
   $('token').value = $('fritz-password').value = '';
   $('clear-token').checked = $('clear-fritz').checked = false;
-  $('fritz-host').value = state.settings.fritz_host || state.devices.find(d => d.id === topology.gateway)?.ip || '';
+  const boxes = state.devices.filter(d => d.ip && /FRITZ!Box/i.test([d.model,d.name].join(' ')));
+  $('fritz-host').value = state.settings.fritz_host || (boxes.length === 1 ? boxes[0].ip : '');
   $('fritz-user').value = state.settings.fritz_user || '';
   $('settings-message').textContent = '';
   $('settings-dialog').showModal();
   if (section) $(section === 'zigbee' ? 'zigbee-url' : 'fritz-host').focus();
  }
  function renderStatus() {
-  const n = state.devices.length, links = state.edges.length;
+  const n = state.devices.length, links = topology.links.length;
   const metrics = [n+' '+t(n === 1 ? 'device' : 'devices'), links+' '+t(links === 1 ? 'connectionSingular' : 'connections')];
   for (const key of ['online','offline']) {
    const count = state.devices.filter(d => statusCode(d) === key).length;
    if (count) metrics.push(count+' '+t(key));
   }
   $('overview').replaceChildren(...metrics.map(text => el('span','',text)));
-  $('scan').replaceChildren(icon('refresh'),el('span','',t(state.scanning ? 'scanning' : 'scan')));
-  $('scan').title = t(state.scanning ? 'scanning' : 'scan');
-  $('scan').setAttribute('aria-busy',String(Boolean(state.scanning)));
-  $('scan').disabled = !state.can_edit || state.scanning;
+  const scanning = Boolean(state.scanning || actions.scan);
+  $('scan').replaceChildren(icon('refresh'),el('span','',t(scanning ? 'scanning' : 'scan')));
+  $('scan').title = t(scanning ? 'scanning' : 'scan');
+  $('scan').setAttribute('aria-busy',String(scanning));
+  $('scan').disabled = !state.can_edit || scanning;
+  $('unknown-legend').hidden = !topology.links.some(link => link.type === 'unknown');
   $('settings').disabled = $('setup-zigbee').disabled = $('setup-fritz').disabled = !state.can_edit;
   $('mesh').hidden = !state.connected;
-  $('mesh').disabled = !state.can_edit || !state.connected;
+  $('mesh').disabled = !state.can_edit || !state.connected || Boolean(actions.mesh);
+  $('mesh').setAttribute('aria-busy',String(Boolean(actions.mesh)));
   $('connection').textContent = t(state.connected ? 'connected' : state.settings.zigbee_url ? 'disconnected' : 'zigbeeMissing');
   $('integration-copy').textContent = state.connected ? '' : t(state.devices.filter(d => d.zigbee_url).length === 1 ? 'setupFound' : 'setupCopy');
   $('setup-zigbee').hidden = state.connected;
@@ -399,6 +482,11 @@
   for (const [id,key,at] of [['scan-time','scanTime',state.scan_at],['mesh-time','meshTime',state.mesh_at],['fritz-time','fritzTime',state.fritz_at]]) {
    $(id).textContent = t(key) + ' · ' + date(at);
   }
+  const alerts = [];
+  if (state.error) alerts.push(t('scanFailed'));
+  if (state.zigbee_error) alerts.push(t('meshFailed'));
+  if (state.fritz_error && state.settings.fritz_host) alerts.push(t('fritzError'));
+  if ($('source-alerts').textContent !== alerts.join(' ')) $('source-alerts').textContent = alerts.join(' ');
  }
  async function refresh(force=false) {
   if (pendingRefresh) {
@@ -420,25 +508,55 @@
      renderMap();
      details.render();
     }
+    reconcileActions();
     renderStatus();
-    if (state.error || state.zigbee_error) message('error');
-    else if (messageKey === 'error') message('');
+    if (messageKey === 'error') message('');
    } catch(_) { message('error'); }
   };
   const current = read();
   pendingRefresh = current;
   try { await current; } finally { if (pendingRefresh === current) pendingRefresh = null; }
  }
- $('scan').onclick = async () => {
-  $('scan').disabled = true;
+ function reconcileActions() {
+  for (const type of ['scan','mesh']) {
+   const pending = actions[type];
+   if (!pending) continue;
+   const at = state[type + '_at'], error = type === 'scan' ? state.error : state.zigbee_error;
+   const success = at > pending.at;
+   const failed = error && (error !== pending.error || type === 'scan' && pending.running && !state.scanning);
+   if (type === 'scan' && state.scanning) pending.running = true;
+   if (success || failed) {
+    clearTimeout(pending.timer);
+    actions[type] = null;
+    message(success ? type+'Updated' : type+'Failed',success ? at : 0);
+   }
+  }
+ }
+ async function startAction(type) {
+  if (actions[type]) return;
+  const pending = {at:state[type + '_at'] || 0,error:type === 'scan' ? state.error : state.zigbee_error};
+  actions[type] = pending;
+  renderStatus();
+  if (type === 'mesh') $('sources-dialog').close();
+  message(type === 'mesh' ? 'meshPending' : 'scanning');
+  pending.timer = setTimeout(() => {
+   if (actions[type] !== pending) return;
+   actions[type] = null;
+   message(type+'Timeout');
+   renderStatus();
+  }, type === 'mesh' ? 120000 : 300000);
   try {
-   await request('scan'); state.scanning = true; renderStatus();
-   setTimeout(refresh,500);
-  } catch(err) { message(err.message); renderStatus(); }
- };
- $('mesh').onclick = async () => {
-  try {await request('mesh'); $('sources-dialog').close(); message('meshPending');} catch(err) { $('sources-dialog').close(); message(err.message); }
- };
+   await request(type);
+   setTimeout(() => refresh(),500);
+  } catch (err) {
+   if (actions[type] !== pending) return;
+   clearTimeout(pending.timer);
+   actions[type] = null;
+   message(err.message); renderStatus();
+  }
+ }
+ $('scan').onclick = () => startAction('scan');
+ $('mesh').onclick = () => startAction('mesh');
  $('integrations').onclick = () => $('sources-dialog').showModal();
  $('close-sources').onclick = () => $('sources-dialog').close();
  $('settings').onclick = () => openSettings();
@@ -462,7 +580,9 @@
  };
  // Opening the desktop details pane also changes the width available to the graph.
  const observer = new ResizeObserver(() => {
-  if (!dragging && stage && stage.width !== Math.max(270,viewport.clientWidth)) renderMap();
+  if (dragging || !stage || layoutWidth === viewport.clientWidth) return;
+  renderMap();
+  if (selected) centerNode(selected);
  });
  observer.observe(viewport);
  document.querySelectorAll('[data-icon]').forEach(e => e.append(icon(e.dataset.icon)));

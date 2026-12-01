@@ -46,6 +46,25 @@ def test_bad_fritz_report_preserves_existing_connections(tmp_path):
     assert len(m.snapshot()['edges'])==1
 
 
+@pytest.mark.parametrize('new_config', [{'fritz_host': ''}, {'fritz_user': 'new'}, {'fritz_password': 'updated'}])
+@pytest.mark.parametrize('fails', [False, True])
+def test_inflight_fritz_result_cannot_overwrite_changed_source(monkeypatch, tmp_path, new_config, fails):
+    m = NetworkMap(tmp_path)
+    m.configure({'fritz_host': '192.168.1.1', 'fritz_user': 'old', 'fritz_password': 'initial'})
+    def old_request(host, user, password):
+        assert (host, user, password) == ('192.168.1.1', 'old', 'initial')
+        m.configure(new_config)
+        if fails:
+            raise OSError('stale connection')
+        return mesh_fixture(), []
+    monkeypatch.setattr('modules.network_map.read_topology', old_request)
+    m.refresh_fritz()
+    result = m.snapshot()
+    assert result['fritz_at'] == 0
+    assert result['fritz_error'] == ''
+    assert not result['edges'] and not result['devices']
+
+
 def test_reader_only_fetches_mesh_and_host_lists_and_rejects_off_host_paths(monkeypatch):
     import io,json
     from modules import network_map_fritz as fritz

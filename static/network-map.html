@@ -5,26 +5,28 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/static/modern-theme.css"><link rel="stylesheet" href="/static/network-map.css?v=5">
-<script defer src="/static/network-map-layout.js?v=5"></script>
-<script defer src="/static/network-map-edges.js?v=5"></script>
-<script defer src="/static/network-map-details.js?v=5"></script>
-<script defer src="/static/network-map.js?v=5"></script>
+<link rel="stylesheet" href="/static/modern-theme.css"><link rel="stylesheet" href="/static/network-map.css?v=6">
+<script defer src="/static/network-map-layout.js?v=6"></script>
+<script defer src="/static/network-map-edges.js?v=6"></script>
+<script defer src="/static/network-map-details.js?v=6"></script>
+<script defer src="/static/network-map.js?v=6"></script>
 <link rel="icon" href="/static/brand/favicon.ico"><link rel="apple-touch-icon" href="/static/brand/icon-180.png">
 <link rel="stylesheet" href="/static/brand/brand.css">
 </head>
 <body data-default-lang="__RUNVARD_DEFAULT_LANG__">
-<header class="topbar"><a class="brand vard-brand" href="/"><img class="vard-brand-icon" src="/static/brand/icon.png" alt="" aria-hidden="true" width="44" height="44"><span class="vard-wordmark">Runvard</span></a><span class="header-divider"></span><span data-t="title"></span><nav><a class="dashboard-back" href="/" data-aria="back"><span data-icon="back"></span><span data-t="back"></span></a><select id="language" aria-label="Language"><option value="de">Deutsch</option><option value="en">English</option><option value="fr">Français</option><option value="it">Italiano</option><option value="es">Español</option><option value="pt">Português</option></select></nav></header>
+<header class="topbar"><a class="brand vard-brand" href="/"><img class="vard-brand-icon" src="/static/brand/icon.png" alt="" aria-hidden="true" width="44" height="44"><span class="vard-wordmark">Runvard</span></a><span class="header-divider"></span><span data-t="title"></span><nav><a class="dashboard-back" href="/" data-aria="back"><span data-icon="back"></span><span data-t="back"></span></a><select id="language" data-aria="language"><option value="de">Deutsch</option><option value="en">English</option><option value="fr">Français</option><option value="it">Italiano</option><option value="es">Español</option><option value="pt">Português</option></select></nav></header>
 <main>
   <div class="page-heading">
     <div><h1 data-t="title"></h1><p id="overview" class="metrics"></p></div>
     <button id="integrations" class="btn ghost" aria-haspopup="dialog" aria-controls="sources-dialog"><span data-icon="network"></span><span data-t="integrations"></span></button>
   </div>
   <div id="message" role="status" aria-live="polite"></div>
+  <div id="source-alerts" class="hint" role="status"></div>
   <section class="map-panel" aria-labelledby="map-heading">
     <h2 id="map-heading" class="sr-only" data-t="overview"></h2>
     <div class="map-toolbar">
       <div class="search-wrap"><span data-icon="search"></span><input id="search" type="search" data-placeholder="search" autocomplete="off"></div>
+      <label class="path-toggle"><input id="show-path" type="checkbox" checked><span data-t="showPath"></span></label>
       <select id="network-filter" data-aria="connectionType">
         <option value="all" data-t="allNetworks"></option><option value="gateway" data-t="gatewayRole"></option>
         <option value="lan" data-t="groupLan"></option><option value="wlan" data-t="groupWlan"></option>
@@ -46,9 +48,10 @@
     </div>
     <footer>
       <div class="legend">
-        <span><i class="line observed"></i><span data-t="observed"></span></span>
-        <span><i class="line zigbee"></i><span data-t="zigbee"></span></span>
-        <span><i class="line manual"></i><span data-t="manual"></span></span>
+        <span><i class="line lan"></i><span data-t="groupLan"></span></span>
+        <span><i class="line wlan"></i><span data-t="groupWlan"></span></span>
+        <span><i class="line zigbee"></i><span>Zigbee</span></span>
+        <span id="unknown-legend" hidden><i class="line unknown"></i><span data-t="unknownLinkType"></span></span>
       </div>
       <div class="zoom"><button id="minus" data-aria="zoomOut">−</button><output id="zoom">100%</output><button id="plus" data-aria="zoomIn">+</button><button id="fit" data-t="resetView"></button></div>
     </footer>

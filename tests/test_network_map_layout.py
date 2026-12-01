@@ -187,3 +187,92 @@ for(const width of [325,850,1290]) {
 }
 '''], cwd=ROOT, capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_active_topology_draws_measured_branches_directional_mesh_and_unattached_devices():
+    result = subprocess.run(['node', '-e', r'''
+const assert = require('node:assert/strict');
+const {classifyTopology, layoutTopology} = require('./static/network-map-layout.js');
+const {routes} = require('./static/network-map-edges.js');
+const devices = [
+ {id:'g', gateway:true}, {id:'s',kind:'switch'}, {id:'ap',model:'Ceiling access point'},
+ {id:'nas'}, {id:'printer'}, {id:'tv',connection_type:'wlan'}, {id:'box',model:'FRITZ!Box 7590'},
+ {id:'z',network:'zigbee',kind:'Coordinator'}, {id:'z1',network:'zigbee'}, {id:'z2',network:'zigbee'}
+].map(d=>({network:'lan',...d}));
+const edges = [
+ {source:'g',target:'s',origin:'fritz',type:'lan'}, {source:'g',target:'ap',origin:'fritz',type:'lan'},
+ {source:'ap',target:'printer',origin:'fritz',type:'wlan'}, {source:'s',target:'nas',origin:'manual',type:'lan'},
+ {source:'z',target:'z1',origin:'zigbee',lqi:73}, {source:'z1',target:'z',origin:'zigbee',lqi:0},
+ {source:'z1',target:'z2',origin:'zigbee',lqi:110}, {source:'z2',target:'z',origin:'zigbee',lqi:62},
+ {source:'g',target:'missing',origin:'fritz'}, {source:'nas',target:'nas',origin:'manual'}
+];
+const graph=classifyTopology(devices,edges);
+assert.equal(graph.links.length,7);
+assert.equal(graph.deviceKinds.ap,'accesspoint');
+assert.equal(graph.deviceKinds.box,'router');
+assert.equal(graph.sectionOf.box,'unknown');
+assert.equal(graph.sectionOf.tv,'unknown');
+assert.equal(graph.deviceGroups.tv,'wlan');
+assert.deepEqual(graph.pathTo('printer'),['g','ap','printer']);
+assert.deepEqual(graph.pathTo('z2'),['z','z2']);
+assert.deepEqual(graph.pathTo('box'),[]);
+assert.deepEqual(graph.pathTo('absent'),[]);
+const zz1=graph.linkByKey.get(JSON.stringify(['z','z1']));
+assert.deepEqual(zz1.directions,[{source:'z',target:'z1',lqi:73},{source:'z1',target:'z',lqi:0}]);
+const reversed=classifyTopology([...devices].reverse(),[...edges].reverse());
+assert.deepEqual(reversed.links,graph.links);
+assert.deepEqual(graph.pathTo('printer'),reversed.pathTo('printer'));
+const combined=classifyTopology(devices,[...edges,{source:'nas',target:'s',origin:'fritz',type:'lan'}]);
+assert.deepEqual(combined.linkByKey.get(JSON.stringify(['nas','s'])).origins,['manual','fritz']);
+function verifyBounds(stage) {
+ for(const [id,p] of Object.entries(stage.positions)){
+  const s=stage.sizes[id];
+  assert(p.x>=0 && p.x+s.width<=stage.width && p.y>=0 && p.y+s.height<=stage.height);
+  for(const [other,q] of Object.entries(stage.positions)) if(other!==id){
+   const t=stage.sizes[other];
+   assert(p.x+s.width<=q.x || q.x+t.width<=p.x || p.y+s.height<=q.y || q.y+t.height<=p.y,id+' overlaps '+other);
+  }
+ }
+}
+for(const width of [270,320,560,859,860,1024,1600]){
+ const stage=layoutTopology(devices,graph,width);
+ verifyBounds(stage);
+ assert.equal(Object.keys(stage.positions).length,devices.length);
+ assert.deepEqual(stage.groups.map(v=>v.network),['network','zigbee','unknown']);
+ assert(stage.positions.g.y<stage.positions.s.y && stage.positions.s.y<stage.positions.nas.y);
+ assert(stage.positions.g.y<stage.positions.ap.y && stage.positions.ap.y<stage.positions.printer.y);
+ assert(stage.positions.tv.y>stage.positions.z2.y);
+ assert.equal(routes(stage,graph.links).length,7);
+ if(width>=860){
+  const center=id=>stage.positions[id].x+stage.sizes[id].width/2;
+  assert.equal(center('s'),center('nas'));
+  assert.equal(center('ap'),center('printer'));
+  assert(center('s')<center('g') && center('g')<center('ap'));
+ }
+}
+const all=layoutTopology(devices,graph,1024);
+const moved=devices.map(d=>d.id==='nas'?{...d,...all.positions.printer,layout_group:'lan'}:d);
+const after=layoutTopology(moved,graph,1024);
+assert.deepEqual(after.positions.nas,all.positions.printer);
+verifyBounds(after);
+const found=layoutTopology(devices.filter(d=>d.id==='printer'),graph,1024,{filtering:true});
+assert.deepEqual(found.groups.map(g=>g.network),['network']);
+assert.equal(routes(found,graph.links).length,0);
+const clients=Array.from({length:30},(_,i)=>({id:'w'+i,network:'lan',connection_type:'wlan'}));
+const captured=clients.map(d=>({source:'g',target:d.id,origin:'fritz',type:'wlan'}));
+const connected=[devices[0],...clients], oneGroup=classifyTopology(connected,captured);
+assert.deepEqual(layoutTopology(connected,oneGroup,1024).groups.map(g=>g.network),['network']);
+assert(layoutTopology(connected,oneGroup,1024).height<layoutTopology(connected,oneGroup,390).height);
+const unconnected=classifyTopology(clients,[]);
+assert.equal(layoutTopology(clients,unconnected,1024).groups[0].ids.length,30);
+assert.equal(layoutTopology(clients,unconnected,1024).groups[0].network,'unknown');
+const many=Array.from({length:150},(_,i)=>({id:String(i),network:'lan'}));
+const isolated=classifyTopology(many,[]);
+assert(layoutTopology(many,isolated,900).groups[0].hidden>0);
+assert.equal(layoutTopology(many,isolated,900,{expanded:new Set(['unknown'])}).groups[0].ids.length,150);
+const arbitrary=classifyTopology([{id:'a',network:'lan',model:'FRITZ!Box'}, {id:'b',network:'lan'}],
+ [{source:'a',target:'b',origin:'manual'}]);
+assert.equal(arbitrary.gateway,undefined);
+assert.deepEqual(arbitrary.pathTo('b'),[]);
+'''], cwd=ROOT, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
