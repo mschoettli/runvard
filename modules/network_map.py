@@ -19,6 +19,8 @@ import requests
 import websockets
 from modules.external_servers.storage import _atomic_json, SecretStore
 from modules.network_map_fritz import read_topology, parse_topology
+from modules.network_map_fritz import mac as normalize_mac
+from modules.network_map_local import read_local_links
 
 PRIVATE = [ipaddress.ip_network(n) for n in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')]
 
@@ -60,9 +62,9 @@ def zigbee_endpoint(value):
     return value.rstrip('/')
 
 
-def local_networks():
-    """Only directly attached physical LANs; never guess a /24 for a larger LAN."""
-    result = []
+def local_interfaces():
+    """Keep the interface with each private prefix so neighbor evidence stays on-link."""
+    result = defaultdict(list)
     stats = psutil.net_if_stats()
     for name, addresses in psutil.net_if_addrs().items():
         if name.startswith(('lo', 'docker', 'veth', 'virbr', 'br-', 'tun', 'tap', 'wg')):
@@ -73,18 +75,61 @@ def local_networks():
             if addr.family != socket.AF_INET or not addr.netmask:
                 continue
             try:
-                result.append(str(validate_network(f'{addr.address}/{addr.netmask}')))
+                interface = ipaddress.IPv4Interface(f'{addr.address}/{addr.netmask}')
+                if any(interface.network.subnet_of(n) for n in PRIVATE):
+                    result[name].append(interface)
             except ValueError:
                 continue
-    return sorted(set(result))[:4]
+    return result
 
 
-def neighbor_macs():
+def _usable_address(ip, network):
+    return ip in network and (network.prefixlen >= 31 or ip not in (network.network_address, network.broadcast_address))
+
+
+def neighbor_observations(interfaces, scopes):
+    """Read learned IPv4 neighbors on the selected LANs. The cache has no last-seen timestamp."""
+    if not interfaces:
+        return []
     try:
-        rows = json.loads(subprocess.check_output(['ip', '-j', 'neigh'], timeout=3))
-        return {r['dst']: r['lladdr'].lower() for r in rows if r.get('lladdr')}
+        rows = json.loads(subprocess.check_output(['ip', '-j', '-4', 'neigh', 'show'], timeout=3))
     except (OSError, ValueError, subprocess.SubprocessError):
-        return {}
+        return []
+    if not isinstance(rows, list):
+        return []
+    by_ip, ambiguous = {}, set()
+    own_ips = {i.ip for addresses in interfaces.values() for i in addresses}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        dev = row.get('dev')
+        mac = normalize_mac(row.get('lladdr'))
+        states = row.get('state', [])
+        if isinstance(states, str):
+            states = [states]
+        if not isinstance(dev, str) or dev not in interfaces or not mac or not isinstance(states, list):
+            continue
+        if mac == '00:00:00:00:00:00' or int(mac[:2], 16) & 1:
+            continue
+        if 'REACHABLE' in states:
+            status = 'online'
+        elif any(state in states for state in ('STALE', 'DELAY', 'PROBE')):
+            status = 'unknown'
+        else:
+            continue
+        try:
+            ip = ipaddress.IPv4Address(row.get('dst', ''))
+        except ipaddress.AddressValueError:
+            continue
+        if ip in own_ips or not any(_usable_address(ip, n) for n in scopes):
+            continue
+        if not any(_usable_address(ip, i.network) for i in interfaces[dev]):
+            continue
+        addr = str(ip)
+        if addr in by_ip and (by_ip[addr]['dev'] != dev or by_ip[addr]['mac'] != mac):
+            ambiguous.add(addr)
+        by_ip[addr] = {'ip': addr, 'dev': dev, 'mac': mac, 'status': status}
+    return [row for ip, row in by_ip.items() if ip not in ambiguous]
 
 
 def local_gateway(probed_hosts):
@@ -173,11 +218,18 @@ class NetworkMap:
         self.fritz_error = ''
         self._fritz_revision = 0
         self._routing_gateway = None
+        self._scan_revision = 0
+        self._neighbor_states = {}
+        self._local_media = {}
+        self._local_links = []
         self.state = {'devices': {}, 'edges': [], 'settings': {'networks': [], 'zigbee_url': ''},
                       'scan_at': 0, 'mesh_at': 0, 'fritz_at': 0, 'fritz_gateway': None}
         try:
             value = json.loads(self.path.read_text())
             self.state.update({k: value[k] for k in self.state if k in value})
+            for device in self.state['devices'].values():
+                if device.get('_neighbor_only') and device.get('status') == 'online':
+                    device['status'] = 'unknown'
             self._lan_identities(())
             self._update_gateway()
             archived = {key for key, device in self.state['devices'].items() if device.get('removed')}
@@ -202,6 +254,22 @@ class NetworkMap:
                 for device in result['devices']:
                     if device.get('parent') in archived:
                         device.pop('parent')
+            by_mac = {}
+            for device in result['devices']:
+                device.pop('_neighbor_only', None)
+                address = normalize_mac(device.get('mac'))
+                if not address or device.get('network') != 'lan':
+                    continue
+                by_mac[address] = device
+                state = self._neighbor_states.get((device.get('ip'), address))
+                if state:
+                    device['neighbor_state'] = state
+                if address in self._local_media:
+                    device['detected_connection_type'] = self._local_media[address]
+            for source, target, medium in self._local_links:
+                a, b = by_mac.get(source), by_mac.get(target)
+                if a and b and a is not b and b.get('parent') in (None, '', a['id']):
+                    result['edges'].append({'source':a['id'], 'target':b['id'], 'origin':'local', 'type':medium})
             result.update(scanning=self.scanning, connected=self.connected, error=self.error, zigbee_error=self.zerror, fritz_error=self.fritz_error)
             result['settings']['fritz_password_saved'] = bool(self.secrets.get('fritz').get('password'))
             result['settings']['token_saved'] = bool(self.secrets.get('zigbee').get('token'))
@@ -246,7 +314,11 @@ class NetworkMap:
                 self.state['fritz_at'] = 0
                 self.state['edges'] = [e for e in self.state['edges'] if e['origin'] != 'fritz']
             if settings['networks'] != self.state['settings']['networks']:
+                self._scan_revision += 1
                 self._routing_gateway = None
+                self._neighbor_states.clear()
+                self._local_media.clear()
+                self._local_links.clear()
             self.state['settings'] = settings
             self._update_gateway()
             self.save()
@@ -273,7 +345,8 @@ class NetworkMap:
             for key in ('x', 'y'):
                 if key in data:
                     v = float(data[key])
-                    if not math.isfinite(v) or not 0 <= v <= 10000:
+                    limit = 1_000_000 if key == 'y' else 10_000
+                    if not math.isfinite(v) or not 0 <= v <= limit:
                         raise ValueError('invalid_position')
                     patch[key] = v
             parent = patch.get('parent', device.get('parent', ''))
@@ -408,7 +481,7 @@ class NetworkMap:
                 if revision == self._fritz_revision:
                     self.fritz_error = 'fritz_failed'
 
-    def merge_lan(self, found, *, probed_hosts=None, routing_gateway=None):
+    def merge_lan(self, found, *, probed_hosts=None, routing_gateway=None, completed=True):
         with self.lock:
             found = list(found)
             ids_by_mac, ids_by_ip = self._lan_identities(found)
@@ -417,6 +490,7 @@ class NetworkMap:
                     d['status'] = lan_scan_status(d.get('ip'), probed_hosts, when_probed='offline')
             for observation in found:
                 item = dict(observation)
+                neighbor_only = item.pop('_neighbor_only', False)
                 address = (item.pop('mac', '') or '').lower().replace('-', ':')
                 if address:
                     identity = ids_by_mac[address]
@@ -434,13 +508,63 @@ class NetworkMap:
                         continue
                     identity = next(iter(candidates), 'lan:' + ip)
                 d = self.state['devices'].setdefault(identity, {})
+                if item.get('status') == 'unknown':
+                    # A stale mapping identifies a known neighbor, but does not confirm
+                    # when it was reachable or supersede a fresher address for the MAC.
+                    if d.get('ip') and d['ip'] != item['ip']:
+                        continue
+                    d.update(item, id=identity, network='lan')
+                    continue
                 if item.get('name') == item.get('ip') and d.get('name') and d['name'] != d.get('ip'):
                     item.pop('name', None)
                 d.update(item, id=identity, network='lan', last_seen=time.time(), status='online')
-            self.state['scan_at'] = time.time()
+                if neighbor_only:
+                    d['_neighbor_only'] = True
+                else:
+                    d.pop('_neighbor_only', None)
+            if completed:
+                self.state['scan_at'] = time.time()
             self._routing_gateway = routing_gateway
             self._update_gateway()
             self.save()
+
+    def _publish_local(self, interfaces, scopes, found, hosts, revision, *, completed):
+        neighbors = neighbor_observations(interfaces, scopes)
+        # An interface can own multiple addresses. Prefer a scoped primary address
+        # for its map card, while retaining the interface for adjacent peer evidence.
+        local = {dev: sorted(addrs, key=lambda i: not any(_usable_address(i.ip, n) for n in scopes))
+                 for dev, addrs in interfaces.items()}
+        local_hosts, media, links = read_local_links(local, neighbors)
+        observations = {r['ip']: {'ip':r['ip'], 'mac':r['mac'], 'status':r['status'], '_neighbor_only':True}
+                        for r in neighbors}
+        for item in local_hosts:
+            if any(_usable_address(ipaddress.IPv4Address(item['ip']), n) for n in scopes):
+                observations[item['ip']] = dict(item)
+        replies = []
+        for item in found:
+            previous = observations.get(item['ip'], {})
+            if previous.get('status') == 'unknown':
+                # A reply confirms the IP but not the owner of an old ARP entry.
+                # Reconcile this as a separate observation using the DHCP ambiguity checks.
+                replies.append(item)
+            else:
+                observations[item['ip']] = {**previous, **item, 'status':'online'}
+                observations[item['ip']].pop('_neighbor_only', None)
+        gateway = local_gateway(hosts | observations.keys())
+        seen_macs = {row['mac'] for row in observations.values() if row.get('mac')}
+        with self.lock:
+            if self._scan_revision != revision:
+                return False
+            self._local_media = {key:value for key,value in media.items() if key in seen_macs}
+            self._local_links = [(a,b,medium) for a,b,medium in links if a in seen_macs and b in seen_macs]
+            self._neighbor_states = {(r['ip'], r['mac']): 'reachable' if r['status'] == 'online' else 'cached'
+                                     for r in neighbors}
+            # Process stale aliases before current observations for the same MAC.
+            devices = sorted([*observations.values(), *replies], key=lambda d: (
+                d.get('status') != 'unknown', d['ip'] == gateway))
+            self.merge_lan(devices, probed_hosts=hosts if completed else None,
+                           routing_gateway=gateway, completed=completed)
+            return True
 
     def scan(self):
         if not self.scan_lock.acquire(blocking=False):
@@ -448,18 +572,30 @@ class NetworkMap:
         self.scanning = True
         try:
             with self.lock:
-                networks = self.state['settings']['networks'] or local_networks()
-            if not networks:
+                configured = self.state['settings']['networks']
+                revision = self._scan_revision
+            interfaces = local_interfaces()
+            if configured:
+                scopes = [validate_network(n) for n in configured]
+                interfaces = {dev: [i for i in addresses if any(i.network.overlaps(n) for n in scopes)]
+                              for dev, addresses in interfaces.items()}
+                interfaces = {dev: addresses for dev, addresses in interfaces.items() if addresses}
+                active = scopes
+            else:
+                scopes = sorted({i.network for addresses in interfaces.values() for i in addresses})
+                active = [n for n in scopes if n.num_addresses <= 256][:4]
+            if not scopes:
                 raise ValueError('no_supported_network')
-            hosts = dict.fromkeys(str(ip) for n in networks for ip in validate_network(n).hosts())
+            hosts = {str(ip) for n in active for ip in n.hosts()}
+            if not self._publish_local(interfaces, scopes, [], hosts, revision, completed=not hosts):
+                return False
             found = []
-            with ThreadPoolExecutor(max_workers=24) as pool:
-                for item in pool.map(probe, hosts):
-                    if item: found.append(item)
-            macs = neighbor_macs()
-            for item in found:
-                if item['ip'] in macs: item['mac'] = macs[item['ip']]
-            self.merge_lan(found, probed_hosts=hosts, routing_gateway=local_gateway(hosts))
+            if hosts:
+                with ThreadPoolExecutor(max_workers=24) as pool:
+                    for item in pool.map(probe, hosts):
+                        if item: found.append(item)
+                if not self._publish_local(interfaces, scopes, found, hosts, revision, completed=True):
+                    return False
             self.refresh_fritz(probed_hosts=hosts)
             self.error = ''
             return True

@@ -5,11 +5,11 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/static/modern-theme.css"><link rel="stylesheet" href="/static/network-map.css?v=6">
-<script defer src="/static/network-map-layout.js?v=6"></script>
+<link rel="stylesheet" href="/static/modern-theme.css"><link rel="stylesheet" href="/static/network-map.css?v=7">
+<script defer src="/static/network-map-layout.js?v=7"></script>
 <script defer src="/static/network-map-edges.js?v=6"></script>
-<script defer src="/static/network-map-details.js?v=6"></script>
-<script defer src="/static/network-map.js?v=6"></script>
+<script defer src="/static/network-map-details.js?v=7"></script>
+<script defer src="/static/network-map.js?v=7"></script>
 <link rel="icon" href="/static/brand/favicon.ico"><link rel="apple-touch-icon" href="/static/brand/icon-180.png">
 <link rel="stylesheet" href="/static/brand/brand.css">
 </head>
@@ -27,9 +27,10 @@
     <div class="map-toolbar">
       <div class="search-wrap"><span data-icon="search"></span><input id="search" type="search" data-placeholder="search" autocomplete="off"></div>
       <label class="path-toggle"><input id="show-path" type="checkbox" checked><span data-t="showPath"></span></label>
-      <select id="network-filter" data-aria="connectionType">
-        <option value="all" data-t="allNetworks"></option><option value="gateway" data-t="gatewayRole"></option>
-        <option value="lan" data-t="groupLan"></option><option value="wlan" data-t="groupWlan"></option>
+      <select id="network-filter" data-aria="overview">
+        <option value="all" data-t="allDevices" selected></option><option value="home" data-t="homeNetwork"></option>
+        <option value="gateway" data-t="gatewayRole"></option><option value="lan" data-t="wiredLan"></option>
+        <option value="wlan" data-t="groupWlan"></option>
         <option value="zigbee">Zigbee</option><option value="unknown" data-t="groupUnknown"></option>
       </select>
       <select id="status-filter" data-aria="status"><option value="all" data-t="allStatuses"></option>
@@ -42,7 +43,7 @@
     <div class="map-area">
       <div id="viewport" tabindex="0" role="region">
         <div id="canvas"><div id="world"><div id="groups"></div><svg id="edges" aria-hidden="true"></svg><div id="nodes"></div></div></div>
-        <p id="empty" hidden></p>
+        <div id="empty"><p id="empty-text" role="status" data-t="firstScan"></p><button class="btn ghost" id="show-home" data-t="showHomeNetwork" hidden></button></div>
       </div>
       <dialog id="details" aria-labelledby="detail-title"></dialog>
     </div>

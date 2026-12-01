@@ -1,5 +1,9 @@
+import ipaddress
+import threading
+
 from fastapi.testclient import TestClient
 import server
+from modules import network_map
 from modules.network_map import NetworkMap
 
 
@@ -31,3 +35,36 @@ def test_settings_and_bad_inputs(monkeypatch,tmp_path):
     assert c.post('/api/network-map/settings',data={'networks':'bad'}).status_code == 415
     assert c.post('/api/network-map/settings',json={},headers={'Origin':'https://evil.example'}).status_code == 403
     assert c.post('/api/network-map/device',json={'id':'missing'}).status_code == 400
+
+
+def test_first_map_read_includes_local_devices_while_discovery_runs(monkeypatch, tmp_path):
+    manager = NetworkMap(tmp_path)
+    address = ipaddress.IPv4Interface('192.168.1.1/30')
+    peer = {'ip':'192.168.1.2', 'mac':'02:00:00:00:01:02', 'dev':'eth0', 'status':'unknown'}
+    probe_started, continue_scan = threading.Event(), threading.Event()
+
+    def slow_probe(ip):
+        probe_started.set()
+        continue_scan.wait(timeout=5)
+        return None
+
+    monkeypatch.setattr(server, 'NETWORK_MAP', manager)
+    monkeypatch.setattr(network_map, 'local_interfaces', lambda: {'eth0':[address]})
+    monkeypatch.setattr(network_map, 'neighbor_observations', lambda *args: [peer])
+    monkeypatch.setattr(network_map, 'local_gateway', lambda ips: None)
+    monkeypatch.setattr(network_map, 'read_local_links', lambda *args: ([], {}, []))
+    monkeypatch.setattr(network_map, 'probe', slow_probe)
+    manager.start()
+    try:
+        assert probe_started.wait(timeout=3)
+        response = client('readonly').get('/api/network-map')
+        assert response.status_code == 200
+        snapshot = response.json()
+        assert snapshot['scanning'] and not snapshot['scan_at']
+        assert not snapshot['can_edit'] and not snapshot['settings'].get('fritz_host')
+        device, = snapshot['devices']
+        assert (device['ip'], device['status'], device['neighbor_state']) == (peer['ip'], 'unknown', 'cached')
+        assert snapshot['edges'] == []
+    finally:
+        continue_scan.set()
+        manager.stop()

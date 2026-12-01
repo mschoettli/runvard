@@ -35,10 +35,12 @@ global.document = new Element('document');
 document.getElementById = id => id === 'details' ? dialog : viewport;
 document.querySelector = selector => selector === 'dialog:modal' && dialog.modal ? dialog : null;
 global.Option = class extends Element {constructor(text, value) { super('option', '', text); this.value = value; }};
-const devices = [{id: 'a', network:'zigbee',kind:'Coordinator',notes: 'original', status: 'outOfScope'}, {id: 'b', network:'zigbee',status: 'online'}];
+const devices = [{id: 'a', network:'zigbee',kind:'Coordinator',notes: 'original', status: 'outOfScope'}, {id: 'b', network:'zigbee',status: 'online'},
+  {id:'ap',network:'lan',kind:'accesspoint'}, {id:'client',network:'lan',detected_connection_type:'wlan',neighbor_state:'reachable',status:'online'}];
 const state = {devices, edges: [
   {source:'a', target:'b',origin:'zigbee',lqi:0},
   {source:'b', target:'a',origin:'zigbee',lqi:110},
+  {source:'ap', target:'client',origin:'local',type:'wlan'},
 ],can_edit:true};
 const topology = require('./static/network-map-layout.js').classifyTopology(devices,state.edges);
 const buttons = devices.map(device => { const button = new Element('button', 'node'); button.dataset.id = device.id; return button; });
@@ -93,6 +95,10 @@ const type = value => {
   document.events.keydown({key: 'Escape', preventDefault() {}}); assert(!dialog.open); assert.equal(selected, '');
   assert.equal(document.activeElement, buttons[1]);
   state.can_edit = false; details.select('b'); assert.equal(form(), undefined);
+  details.select('client');
+  const facts = dialog.querySelector('.detail-facts').descendants().map(node=>node.textContent);
+  for (const expected of ['wlan','ap','local','fr.neighborOrigin']) assert(facts.includes(expected),expected);
+  assert.equal(dialog.querySelectorAll('.path-stop').length,0);
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """], cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr

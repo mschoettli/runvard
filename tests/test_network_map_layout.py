@@ -238,10 +238,10 @@ for(const width of [270,320,560,859,860,1024,1600]){
  const stage=layoutTopology(devices,graph,width);
  verifyBounds(stage);
  assert.equal(Object.keys(stage.positions).length,devices.length);
- assert.deepEqual(stage.groups.map(v=>v.network),['network','zigbee','unknown']);
+ assert.deepEqual(stage.groups.map(v=>v.network),['network','unknown','zigbee']);
  assert(stage.positions.g.y<stage.positions.s.y && stage.positions.s.y<stage.positions.nas.y);
  assert(stage.positions.g.y<stage.positions.ap.y && stage.positions.ap.y<stage.positions.printer.y);
- assert(stage.positions.tv.y>stage.positions.z2.y);
+ assert(stage.positions.tv.y<stage.positions.z.y);
  assert.equal(routes(stage,graph.links).length,7);
  if(width>=860){
   const center=id=>stage.positions[id].x+stage.sizes[id].width/2;
@@ -268,8 +268,29 @@ assert.equal(layoutTopology(clients,unconnected,1024).groups[0].ids.length,30);
 assert.equal(layoutTopology(clients,unconnected,1024).groups[0].network,'unknown');
 const many=Array.from({length:150},(_,i)=>({id:String(i),network:'lan'}));
 const isolated=classifyTopology(many,[]);
-assert(layoutTopology(many,isolated,900).groups[0].hidden>0);
-assert.equal(layoutTopology(many,isolated,900,{expanded:new Set(['unknown'])}).groups[0].ids.length,150);
+assert.equal(layoutTopology(many,isolated,900).groups[0].ids.length,150);
+assert.equal(layoutTopology(many,isolated,350).groups[0].hidden,0);
+assert.equal(isolated.links.length,0);
+const mixed=[
+ {id:'router',network:'lan',gateway:true,detected_connection_type:'lan'},
+ {id:'cached',network:'lan',neighbor_state:'cached',status:'unknown'},
+ {id:'station',network:'lan',connection_type:'unknown',detected_connection_type:'wlan'},
+ {id:'sensor',network:'zigbee',kind:'EndDevice'},
+];
+const observed=classifyTopology(mixed,[]);
+const results=filter=>mixed.filter(d=>observed.matchesNetwork(d,filter)).map(d=>d.id);
+assert.deepEqual(results('all'),['router','cached','station','sensor']);
+assert.deepEqual(results('home'),['router','cached','station']);
+assert.deepEqual(results('lan'),['router']);
+assert.deepEqual(results('wlan'),['station']);
+assert.deepEqual(results('unknown'),['cached']);
+assert.deepEqual(results('zigbee'),['sensor']);
+assert.deepEqual(results('gateway'),['router']);
+assert.equal(observed.sectionOf.sensor,'zigbee');
+assert.equal(observed.links.length,0);
+assert.deepEqual(observed.pathTo('station'),[]);
+assert.equal(classifyTopology([{...mixed[2],connection_type:'lan'}],[]).deviceMedia.station,'wlan');
+assert.equal(classifyTopology([{...mixed[2],parent:'router',connection_type:'lan'},mixed[0]],[]).deviceMedia.station,'lan');
 const arbitrary=classifyTopology([{id:'a',network:'lan',model:'FRITZ!Box'}, {id:'b',network:'lan'}],
  [{source:'a',target:'b',origin:'manual'}]);
 assert.equal(arbitrary.gateway,undefined);

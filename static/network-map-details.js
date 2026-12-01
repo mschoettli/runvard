@@ -82,17 +82,27 @@ globalThis.RunvardMapDetails = {
       badge.append(el('i', 'status-dot ' + status(device)), el('span', '', t(status(device))));
       const kind = [kindLabel(device), device.room].filter(Boolean).join(' · ');
       facts.replaceChildren(badge, el('div', 'device-kind', kind));
-      const parentId = path.at(-2);
-      const uplink = links.find(link => parentId && (link.source === parentId || link.target === parentId));
-      const kindOfLink = uplink?.type || topology.deviceGroups[device.id];
+      let parentId = path.at(-2);
+      let uplink = links.find(link => parentId && (link.source === parentId || link.target === parentId));
+      if (!parentId) {
+        const direct = links.filter(link => link.origin === 'local' && link.target === device.id && link.type === 'wlan');
+        if (direct.length === 1) {
+          uplink = direct[0];
+          parentId = uplink.source;
+        }
+      }
+      const medium = topology.deviceMedia[device.id];
+      const kindOfLink = medium === 'unknown' && uplink ? uplink.type : medium;
       const parent = byId.get(parentId);
-      const accessPoint = kindOfLink === 'wlan' && ['gateway','repeater','router','accesspoint'].includes(topology.deviceKinds[parentId]);
-      const origins = [...new Set((uplink ? [uplink] : links).flatMap(link => link.origins))];
+      const accessPoint = kindOfLink === 'wlan' && (uplink?.origin === 'local' || ['gateway','repeater','router','accesspoint'].includes(topology.deviceKinds[parentId]));
+      const origins = new Set(uplink?.origins);
+      if (device.detected_connection_type === kindOfLink) origins.add('local');
       const values = [
         ['IP', device.ip], ['MAC', device.mac], ['IEEE', device.ieee],
-        ['connectionType', kindOfLink === 'gateway' ? null : groupLabel(kindOfLink)],
+        ['connectionType', groupLabel(kindOfLink)],
         [accessPoint ? 'accessPoint' : 'viaDevice', parent && label(parent)],
-        ['origin', origins.length ? originLabel({origins}) : null],
+        ['origin', origins.size ? originLabel({origins:[...origins]}) : null],
+        ['detectionSource', device.neighbor_state ? t('neighborOrigin') : null],
         ['manufacturer', device.manufacturer], ['model', device.model],
         ['battery', device.battery == null ? null : device.battery + ' %'], ['lqi', device.linkquality],
         ['lastSeen', device.last_seen ? date(device.last_seen) : null],

@@ -1,7 +1,7 @@
 'use strict';
 (async()=>{
  const $=id=>document.getElementById(id);
- const catalogs=await (await fetch('/static/network-map-i18n.json?v=6')).json();
+ const catalogs=await (await fetch('/static/network-map-i18n.json?v=7')).json();
  let lang;try{lang=localStorage.getItem('runvard_language');}catch(_){}
  lang=lang||document.body.dataset.defaultLang||'en';if(!catalogs[lang])lang='en';
  const t=key=>catalogs[lang][key]||catalogs[lang].error;
@@ -43,8 +43,13 @@
  const groupLabel = key => key === 'zigbee' ? 'Zigbee' : t(groupKeys[key] || 'groupUnknown');
  const kindLabel = d => t(kindKeys[topology.deviceKinds[d.id]] || 'endDevice');
  const statusCode = d => ['online', 'offline', 'out_of_scope'].includes(d.status) ? d.status : 'unknown';
- const status = d => statusCode(d) === 'out_of_scope' ? 'outOfScope' : statusCode(d);
- const originLabel = e => (e.origins || [e.origin]).map(source => t(source === 'manual' ? 'manual' : source === 'fritz' ? 'fritzOrigin' : 'zigbee')).join(' · ');
+ const status = d => {
+  const code = statusCode(d);
+  if (code === 'unknown' && d.neighbor_state === 'cached') return 'previouslyObserved';
+  return code === 'out_of_scope' ? 'outOfScope' : code;
+ };
+ const originKeys = {local:'localOrigin', manual:'manual', fritz:'fritzOrigin', zigbee:'zigbee'};
+ const originLabel = e => (e.origins || [e.origin]).map(source => t(originKeys[source] || 'observed')).join(' · ');
  const foldMode = () => (viewport.clientWidth < 600 ? 'mobile' : 'desktop') + (filtering ? '-filtered' : '');
  function deviceIcon(d) {
   const kind = topology.deviceKinds[d.id];
@@ -108,7 +113,7 @@
   const network = $('network-filter').value, reachability = $('status-filter').value;
   filtering = Boolean(query || network !== 'all' || reachability !== 'all');
   matches = state.devices.filter(d => {
-   if (network !== 'all' && network !== topology.deviceGroups[d.id]) return false;
+   if (!topology.matchesNetwork(d,network)) return false;
    if (reachability !== 'all' && reachability !== statusCode(d)) return false;
    return !query || [label(d), d.name, d.ip, d.mac, d.ieee, d.room, d.manufacturer, d.model]
     .filter(Boolean).some(value => String(value).toLocaleLowerCase(lang).includes(query));
@@ -207,7 +212,7 @@
   head.style.left = group.x + 8 + 'px';
   head.style.top = group.y + 4 + 'px';
   head.append(icon(({network:'network',zigbee:'zigbee',unknown:'link'})[group.network]),
-   el('span','',groupLabel(group.network)), el('span','group-count',group.count));
+   el('span','',group.network === 'unknown' ? t('discoveredDevices') : groupLabel(group.network)), el('span','group-count',group.count));
   if (group.canCollapse) {
    head.setAttribute('aria-expanded', String(!group.collapsed));
    head.append(icon('chevron'));
@@ -241,7 +246,9 @@
   if (role !== 'endpoint') copy.append(el('span','node-role',kindLabel(d)));
   const address = [d.ip, d.room, d.ieee, d.model, d.manufacturer].find(value => value && value !== label(d));
   const secondary = el('small','node-meta');
-  if (code === 'offline' || code === 'out_of_scope') {
+  if (status(d) === 'previouslyObserved') {
+   secondary.append(el('span','',t('previouslyObserved')));
+  } else if (code === 'offline' || code === 'out_of_scope') {
    secondary.append(icon('unavailable'), el('span','',t(code === 'offline' ? 'offline' : 'outOfScopeShort')));
   } else {
    if (code === 'online') secondary.append(el('i','status-dot online'));
@@ -300,15 +307,26 @@
   drawEdges();
   highlight();
   transform();
-  const empty = $('empty');
-  empty.hidden = Boolean(matches.length);
-  empty.textContent = matches.length ? '' : t(state.devices.length ? 'noResults' : 'empty');
+  renderEmpty();
   $('clear-filters').hidden = !filtering;
   $('count').textContent = filtering ? t('resultCount').replace('{shown}',matches.length).replace('{total}',state.devices.length) : '';
   if (focusKey) {
    const element = [...$('nodes').querySelectorAll('button')].find(b => b.dataset[focusKey] === focusValue);
    (element || viewport).focus({preventScroll:true});
   }
+ }
+ function renderEmpty() {
+  const empty = $('empty'), text = $('empty-text');
+  empty.hidden = Boolean(matches.length);
+  if (empty.hidden) return;
+  const onlyMedium = ['lan','wlan'].includes($('network-filter').value) && !$('search').value.trim() &&
+   $('status-filter').value === 'all' && state.devices.some(d => d.network === 'lan');
+  $('show-home').hidden = !onlyMedium;
+  let key = 'empty';
+  if (onlyMedium) key = 'noVerifiedMedium';
+  else if (state.devices.length) key = 'noResults';
+  else if ((state.scanning || actions.scan) && !state.scan_at) key = 'firstScan';
+  if (text.textContent !== t(key)) text.textContent = t(key);
  }
  function centerNode(id) {
   const p = stage.positions[id], size = stage.sizes[id];
@@ -425,6 +443,11 @@
   viewport.scrollTo({top:0,left:0});
  }
  $('search').oninput = $('network-filter').onchange = $('status-filter').onchange = filtersChanged;
+ $('show-home').onclick = () => {
+  $('network-filter').value = 'home';
+  filtersChanged();
+  $('network-filter').focus();
+ };
  $('show-path').onchange = () => {
   renderMap();
   if (selected && !stage.positions[selected]) {
@@ -457,6 +480,7 @@
   if (section) $(section === 'zigbee' ? 'zigbee-url' : 'fritz-host').focus();
  }
  function renderStatus() {
+  renderEmpty();
   const n = state.devices.length, links = topology.links.length;
   const metrics = [n+' '+t(n === 1 ? 'device' : 'devices'), links+' '+t(links === 1 ? 'connectionSingular' : 'connections')];
   for (const key of ['online','offline']) {
@@ -511,7 +535,10 @@
     reconcileActions();
     renderStatus();
     if (messageKey === 'error') message('');
-   } catch(_) { message('error'); }
+   } catch(_) {
+    message('error');
+    if (signature === null) $('empty').hidden = true;
+   }
   };
   const current = read();
   pendingRefresh = current;

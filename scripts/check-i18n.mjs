@@ -401,6 +401,13 @@ if (fs.existsSync(networkMapCatalog)) {
     if (values.allNetworks === values.allStatuses) {
       failures.push("network-map." + locale + " connection and status filters need distinct labels");
     }
+    const deviceFilters = [values.allDevices, values.homeNetwork, values.wiredLan, values.groupWlan];
+    if (deviceFilters.some(value => !value) || new Set(deviceFilters).size !== deviceFilters.length) {
+      failures.push("network-map." + locale + " must distinguish all devices, IP devices, Ethernet and Wi-Fi");
+    }
+    if (!values.previouslyObserved || [values.online, values.offline].includes(values.previouslyObserved)) {
+      failures.push("network-map." + locale + " must distinguish a cached observation from reachability");
+    }
     for (const key of ["outOfScope", "outOfScopeShort"]) {
       if (!values[key] || [values.online, values.offline, values.unknown].includes(values[key])) {
         failures.push("network-map." + locale + "." + key + " must distinguish scan coverage from device reachability");

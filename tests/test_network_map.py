@@ -41,7 +41,8 @@ def test_scan_status_follows_probed_addresses_after_scope_changes(monkeypatch, t
 
     responses = []
     monkeypatch.setattr(api(), 'probe', lambda ip: {'ip': ip} if ip in responses else None)
-    monkeypatch.setattr(api(), 'neighbor_macs', lambda: {})
+    monkeypatch.setattr(api(), 'neighbor_observations', lambda interfaces, scopes: [])
+    monkeypatch.setattr(api(), 'read_local_links', lambda interfaces, peers: ([], {}, []))
     manager.configure({'networks': [current_ip + '/32']})
     assert manager.scan()
     devices = manager.state['devices']
@@ -69,7 +70,9 @@ def test_fritz_address_change_does_not_inherit_reachability(monkeypatch, tmp_pat
     report = {'nodes': [{'uid': 'sensor', 'device_mac_address': mac}]}
     manager.configure({'networks': [ip + '/32'], 'fritz_host': '192.168.1.1'})
     monkeypatch.setattr(api(), 'probe', lambda address: {'ip': address})
-    monkeypatch.setattr(api(), 'neighbor_macs', lambda: {ip: mac})
+    monkeypatch.setattr(api(), 'neighbor_observations', lambda interfaces, scopes: [
+        {'ip':ip, 'mac':mac, 'dev':'eth0', 'status':'online'}])
+    monkeypatch.setattr(api(), 'read_local_links', lambda interfaces, peers: ([], {}, []))
     monkeypatch.setattr(api(), 'read_topology', lambda *args: (report, [{'mac': mac, 'ip': '192.168.2.2'}]))
     assert manager.scan()
     device, = manager.snapshot()['devices']
@@ -124,7 +127,7 @@ def test_failed_scan_keeps_previous_snapshot(monkeypatch, tmp_path):
     m = api().NetworkMap(tmp_path)
     m.merge_lan([{'id':'nas','name':'NAS','ip':'192.168.1.2'}])
     previous = m.snapshot()
-    monkeypatch.setattr(api(), 'local_networks', lambda: [])
+    monkeypatch.setattr(api(), 'local_interfaces', lambda: {})
     assert m.scan() is False
     assert m.snapshot()['devices'] == previous['devices']
     assert m.snapshot()['scan_at'] == previous['scan_at']
@@ -211,7 +214,8 @@ def test_gateway_follows_passive_local_routing_only_for_unambiguous_known_device
         return json.dumps(routes).encode()
     monkeypatch.setattr(api().subprocess, 'check_output', route_table)
     monkeypatch.setattr(api(), 'probe', lambda address: {'ip': address})
-    monkeypatch.setattr(api(), 'neighbor_macs', lambda: {})
+    monkeypatch.setattr(api(), 'neighbor_observations', lambda interfaces, scopes: [])
+    monkeypatch.setattr(api(), 'read_local_links', lambda interfaces, peers: ([], {}, []))
     def gateways():
         assert manager.scan()
         return [d['ip'] for d in manager.snapshot()['devices'] if d.get('gateway')]
@@ -313,3 +317,115 @@ def test_zigbee_session_reads_devices_and_only_requests_mesh(monkeypatch, tmp_pa
     asyncio.run(m.zigbee_session('http://192.168.1.3:8080'))
     assert m.snapshot()['devices'][0]['battery'] == 90
     assert sent == [{'topic':'bridge/request/networkmap','payload':{'type':'raw','routes':True}}]
+
+
+def test_neighbor_reader_accepts_only_scoped_on_link_learned_unicast_entries(monkeypatch):
+    interfaces = {'eth0': [ipaddress.IPv4Interface('192.168.1.1/24')],
+                  'wlan0': [ipaddress.IPv4Interface('192.168.2.1/24')]}
+    valid_mac = '02:00:00:00:00:02'
+    def row(ip, state, **changes):
+        return dict({'dst':'192.168.1.' + str(ip), 'lladdr':valid_mac, 'dev':'eth0', 'state':[state]}, **changes)
+    entries = [row(2,'REACHABLE'), row(3,'STALE'), row(4,'DELAY'), row(5,'PROBE'), row(6,'FAILED'),
+               row(7,'INCOMPLETE'), row(8,'PERMANENT'), row(9,'NOARP'), row(10,'STALE', dev='wlan0'),
+               row(11,'STALE',dev='docker0'), row(12,'REACHABLE',lladdr='01:00:5e:00:00:01'),
+               row(13,'STALE',lladdr='00:00:00:00:00:00'), row(14,'STALE'), row(0,'STALE'), row(255,'STALE'),
+               row(14,'STALE',lladdr='02:00:00:00:00:ff'), row(15,'REACHABLE'), row(1,'REACHABLE'), row(22,'REACHABLE'),
+               row(2,'REACHABLE',dst='fe80::1'), {'state':None}, None]
+    def table(args, **kwargs):
+        assert args == ['ip', '-j', '-4', 'neigh', 'show']
+        return json.dumps(entries).encode()
+    monkeypatch.setattr(api().subprocess, 'check_output', table)
+    found = api().neighbor_observations(interfaces, [ipaddress.IPv4Network('192.168.1.0/28')])
+    assert {r['ip']:r['status'] for r in found} == {
+        '192.168.1.2':'online', '192.168.1.3':'unknown', '192.168.1.4':'unknown', '192.168.1.5':'unknown'}
+
+
+def test_neighbor_inventory_is_visible_before_probe_and_stale_entries_do_not_refresh_last_seen(monkeypatch, tmp_path):
+    service = api().NetworkMap(tmp_path)
+    ip = '192.168.8.2'
+    address = '02:00:00:00:00:02'
+    service.configure({'networks':[ip + '/32']})
+    iface = ipaddress.IPv4Interface('192.168.8.1/24')
+    monkeypatch.setattr(api(), 'local_interfaces', lambda: {'eth0':[iface]})
+    monkeypatch.setattr(api(), 'local_gateway', lambda hosts: None)
+    neighbor = {'ip':ip,'mac':address,'dev':'eth0','status':'online'}
+    monkeypatch.setattr(api(), 'neighbor_observations', lambda interfaces, scopes: [dict(neighbor)])
+    monkeypatch.setattr(api(), 'read_local_links', lambda interfaces, peers: ([], {}, []))
+    early = []
+    def silent_probe(addr):
+        assert addr == ip
+        early.append(service.snapshot())
+        return None
+    monkeypatch.setattr(api(), 'probe', silent_probe)
+    assert service.scan() and early[0]['scan_at'] == 0
+    device, = early[0]['devices']
+    assert (device['status'],device['neighbor_state']) == ('online','reachable')
+    assert 'connection_type' not in device and not early[0]['edges']
+    device, = service.snapshot()['devices']
+    seen = device['last_seen']
+    service.edit_device(device['id'], {'label':'Printer','room':'Office'})
+    service = api().NetworkMap(tmp_path)
+    restored, = service.snapshot()['devices']
+    assert restored['status'] == 'unknown' and 'neighbor_state' not in restored
+    neighbor['status'] = 'unknown'
+    assert service.scan()
+    cached, = service.snapshot()['devices']
+    assert (cached['status'],cached['neighbor_state'],cached['last_seen']) == ('unknown','cached',seen)
+    assert (cached['label'],cached['room']) == ('Printer','Office')
+    neighbor.update(ip=ip,mac='02:00:00:00:00:03')
+    monkeypatch.setattr(api(), 'probe', lambda addr: {'ip':addr})
+    assert service.scan()
+    devices = service.snapshot()['devices']
+    assert len(devices) == 2 and all(d['status'] == 'unknown' for d in devices)
+    assert 'last_seen' not in next(d for d in devices if d['mac'] == neighbor['mac'])
+
+
+def test_passive_sources_preserve_scope_reconfiguration_and_multi_address_interfaces(monkeypatch, tmp_path):
+    service = api().NetworkMap(tmp_path)
+    server, peer = '192.168.9.10','192.168.9.11'
+    server_mac, peer_mac = '02:00:00:00:09:10','02:00:00:00:09:11'
+    addresses = [ipaddress.IPv4Interface('192.168.9.1/16'),ipaddress.IPv4Interface(server+'/16')]
+    monkeypatch.setattr(api(), 'local_interfaces', lambda: {'eth0':addresses})
+    monkeypatch.setattr(api(), 'local_gateway', lambda hosts: None)
+    def inventory(interfaces, scopes):
+        if not any(ipaddress.IPv4Address(peer) in scope for scope in scopes):
+            return []
+        return [{'ip':peer,'mac':peer_mac,'status':'online','dev':'eth0'}]
+    def links(interfaces, neighbors):
+        assert 'eth0' in interfaces
+        return ([{'ip':str(interfaces['eth0'][0].ip), 'mac':server_mac}],
+                {server_mac:'lan',peer_mac:'wlan'},[(server_mac,peer_mac,'wlan')])
+    monkeypatch.setattr(api(), 'neighbor_observations', inventory)
+    monkeypatch.setattr(api(), 'read_local_links', links)
+    monkeypatch.setattr(api(), 'probe', lambda addr: pytest.fail('large automatic network was actively probed'))
+    assert service.scan()
+    service.configure({'networks':['192.168.9.10/31']})
+    monkeypatch.setattr(api(), 'probe', lambda addr: None)
+    assert service.scan()
+    snap = service.snapshot()
+    assert {d['ip'] for d in snap['devices']} == {server,peer}
+    assert snap['edges'] == [{'source':'lan:'+server_mac,'target':'lan:'+peer_mac,'origin':'local','type':'wlan'}]
+    service.configure({'networks':[peer+'/32']})
+    assert not service.snapshot()['edges']
+    assert service.scan()
+    assert not service.snapshot()['edges']
+    assert 'detected_connection_type' not in next(d for d in service.snapshot()['devices'] if d['mac']==server_mac)
+
+    def change_scope(ip):
+        service.configure({'networks':['192.168.20.1/32']})
+        return {'ip':ip}
+    monkeypatch.setattr(api(), 'probe', change_scope)
+    before = service.snapshot()['scan_at']
+    assert not service.scan()
+    assert service.snapshot()['scan_at'] == before
+    assert all('neighbor_state' not in d and 'detected_connection_type' not in d for d in service.snapshot()['devices'])
+
+
+def test_large_topology_accepts_realistic_vertical_manual_positions(tmp_path):
+    service = api().NetworkMap(tmp_path)
+    service.merge_lan([{'id':'sensor'}])
+    service.edit_device('sensor', {'x':22,'y':14800})
+    assert api().NetworkMap(tmp_path).snapshot()['devices'][0]['y'] == 14800
+    for field in ({'x':10001},{'y':-1},{'y':1000001},{'y':float('nan')}):
+        with pytest.raises(ValueError):
+            service.edit_device('sensor',field)

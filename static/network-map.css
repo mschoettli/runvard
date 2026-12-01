@@ -105,6 +105,7 @@ main { max-width:1840px; padding:clamp(16px,2.6vw,40px); margin:auto }
 #edges path.selected { stroke:var(--accent-light); stroke-width:3 }
 #edges path.dim { opacity:.5 }
 #empty { position:absolute; top:30%; inset-inline:16px; margin:auto; max-width:48ch; text-align:center; color:var(--text2) }
+#show-home { margin-top:12px }
 .map-panel footer,.bottom-bar { display:flex; align-items:center; gap:12px; justify-content:space-between; flex-wrap:wrap }
 .map-panel footer { padding:10px 14px; border-top:1px solid var(--border) }
 .legend { gap:7px 14px; flex-wrap:wrap; font-size:.72rem; color:var(--text2) }

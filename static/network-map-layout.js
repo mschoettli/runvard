@@ -47,7 +47,7 @@
    if (!pairs.has(key)) pairs.set(key, {key, reports: []});
    pairs.get(key).reports.push(edge);
   }
-  const priority = {manual: 0, fritz: 1, zigbee: 2};
+  const priority = {manual: 0, local: 1, fritz: 2, zigbee: 3};
   return [...pairs.values()].map(({key, reports}) => {
    reports.sort((a, b) => (priority[a.origin] ?? 3) - (priority[b.origin] ?? 3)
     || String(a.source).localeCompare(String(b.source)) || String(a.target).localeCompare(String(b.target)));
@@ -86,6 +86,7 @@
   // gateway can anchor a gateway path.
   const gateway = devices.find(device => device.gateway);
   const deviceGroups = Object.create(null), deviceRoles = Object.create(null), deviceKinds = Object.create(null);
+  const deviceMedia = Object.create(null);
   const neighbors = new Map(devices.map(device => [device.id, new Set()]));
   const connectionTypes = new Map();
   const links = collectLinks(byId, edges);
@@ -98,11 +99,11 @@
    const kind = device.id === gateway?.id ? 'gateway' : infrastructureKind(device);
    deviceKinds[device.id] = kind;
    deviceRoles[device.id] = kind === 'gateway' || kind === 'endpoint' ? kind : 'infrastructure';
-   let group = device.connection_type || connectionTypes.get(device.id);
-   if (kind === 'gateway') group = 'gateway';
-   else if (device.network === 'zigbee') group = 'zigbee';
-   else if (group !== 'lan' && group !== 'wlan') group = 'unknown';
-   deviceGroups[device.id] = group;
+   const medium = [device.parent && device.connection_type, device.detected_connection_type,
+    device.connection_type, connectionTypes.get(device.id)]
+    .find(type => type === 'lan' || type === 'wlan');
+   deviceMedia[device.id] = device.network === 'zigbee' ? 'zigbee' : medium || 'unknown';
+   deviceGroups[device.id] = kind === 'gateway' ? 'gateway' : deviceMedia[device.id];
   }
 
   // Give genuine neighbors a common branch order, even when a later filter hides their parent.
@@ -110,7 +111,7 @@
   const sectionOf = Object.create(null);
   for (const d of devices) {
    const linked = neighbors.get(d.id).size > 0;
-   if (d.network === 'zigbee' && (linked || deviceKinds[d.id] === 'coordinator')) sectionOf[d.id] = 'zigbee';
+   if (d.network === 'zigbee') sectionOf[d.id] = 'zigbee';
    else sectionOf[d.id] = linked || d.id === gateway?.id ? 'network' : 'unknown';
   }
   const anchors = devices.filter(d => ['gateway','coordinator'].includes(deviceKinds[d.id]))
@@ -149,8 +150,14 @@
    for (let cursor = id; cursor != null; cursor = parents.get(cursor)) path.push(cursor);
    return anchorSet.has(path[path.length - 1]) ? path.reverse() : [];
   }
-  return {gateway: gateway?.id, deviceGroups, deviceRoles, deviceKinds, neighbors, depth, order,
-   links, linkByKey:new Map(links.map(link => [link.key, link])), parents, sectionOf, pathTo};
+  function matchesNetwork(device, filter) {
+   if (filter === 'all') return true;
+   if (filter === 'home') return device.network === 'lan';
+   if (filter === 'lan' || filter === 'wlan') return deviceMedia[device.id] === filter;
+   return deviceGroups[device.id] === filter;
+  }
+  return {gateway: gateway?.id, deviceGroups, deviceMedia, deviceRoles, deviceKinds, neighbors, depth, order,
+   links, linkByKey:new Map(links.map(link => [link.key, link])), parents, sectionOf, pathTo, matchesNetwork};
  }
 
  function withinLane(a, b) {
@@ -395,7 +402,7 @@
   const stage = {width, height: 200, positions: Object.create(null), sizes: Object.create(null),
    groups: [], gateway, deviceGroups, deviceRoles, deviceKinds, sectionOf, columns: 1};
   const devices = new Map(shownDevices.map(d => [d.id, d]));
-  const sections = {network: [], zigbee: [], unknown: []};
+  const sections = {network: [], unknown: [], zigbee: []};
   const cardSizes = width < 560 ? compactTopologyCardSize : topologyCardSize;
   for (const id of devices.keys()) {
    if (!sectionOf[id]) continue;
@@ -409,7 +416,7 @@
     (topology.order.get(a) ?? Infinity) - (topology.order.get(b) ?? Infinity) ||
     compareIds(a,b));
    const collapsed = Boolean(options.collapsed?.has(network));
-   const cap = 64;
+   const cap = network === 'zigbee' ? 64 : sorted.length;
    const ids = collapsed ? [] : !options.filtering && !options.expanded?.has(network) ? sorted.slice(0,cap) : sorted;
    const section = {network, x: 10, y, width: width - 20, height: 48, contentTop: y + 56,
     canCollapse: true, collapsed, count: sorted.length, ids, hidden: sorted.length - ids.length};
