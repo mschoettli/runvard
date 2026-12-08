@@ -1076,7 +1076,7 @@ body:not(.dashboard-admin) .dash-add-btn{display:none}
 @media(max-width:480px){.device-access-card .form-body,.device-access-card .form-head{padding:1rem}}
 
 </style>
-<link rel="stylesheet" href="/static/modern-theme.css?v=a6074bbbd0e8">
+<link rel="stylesheet" href="/static/modern-theme.css?v=1775d792efa3">
 <link rel="stylesheet" href="/static/apps-library.css?v=de03e1cfa74a">
 
 <link rel="stylesheet" href="/static/brand/brand.css">
@@ -1102,7 +1102,7 @@ body:not(.dashboard-admin) .dash-add-btn{display:none}
     <button class="bg-btn-icon network-map-toplink desktop-header-action" onclick="openRunvardPage('/network-map')" data-i18n="networkMap"></button>
     <button class="bg-btn-icon ports-toplink desktop-header-action" onclick="openPortsView()" title="Ports">ports</button>
     <button class="bg-btn-icon desktop-header-action" onclick="openBtop()" title="btop – System Monitor" style="font-size:11px;font-weight:600;letter-spacing:.03em">btop</button>
-    <button class="bg-btn-icon desktop-header-action" onclick="toggleBgPanel()" data-i18n-title="backgroundTitle" title="Hintergrund" style="font-size:14px">⬡</button>
+    <button class="bg-btn-icon desktop-header-action background-picker-trigger" onclick="toggleBgPanel()" data-i18n-title="backgroundTitle" title="Hintergrund" style="font-size:14px">⬡</button>
     <div class="topbar-sep"></div>
     <div class="user-menu-wrap">
       <button id="topbar-user" class="topbar-user-button" type="button" onclick="toggleUserMenu(event)" aria-label="Menu" aria-controls="user-menu" aria-expanded="false">
@@ -1115,7 +1115,7 @@ body:not(.dashboard-admin) .dash-add-btn{display:none}
           <button class="um-action" type="button" onclick="closeUserMenu();openPortsView()"><span aria-hidden="true">▦</span><span>Ports</span></button>
           <button class="um-action" type="button" onclick="closeUserMenu();openRunvardPage('/network-map')"><span aria-hidden="true">⌘</span><span data-i18n="networkMap"></span></button>
           <button class="um-action" type="button" onclick="closeUserMenu();openBtop()"><span aria-hidden="true">▥</span><span>btop</span></button>
-          <button class="um-action" type="button" onclick="closeUserMenu();toggleBgPanel()"><span aria-hidden="true">⬡</span><span data-i18n="backgroundTitle">Hintergrund</span></button>
+          <button class="um-action background-picker-trigger" type="button" onclick="closeUserMenu();toggleBgPanel()"><span aria-hidden="true">⬡</span><span data-i18n="backgroundTitle">Hintergrund</span></button>
         </div>
         <div class="um-row">
           <span>Expert Mode</span>

@@ -70,6 +70,10 @@ html[data-ui-theme="modern"] .topbar-sep {
   background: var(--border);
 }
 
+html[data-ui-theme="modern"] .background-picker-trigger {
+  display: none;
+}
+
 html[data-ui-theme="modern"] .bg-btn-icon {
   min-width: 44px;
   min-height: 44px;

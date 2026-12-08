@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 
@@ -32,6 +33,15 @@ def test_mobile_menu_theme_toggle_uses_tech_label():
     assert 'id="um-theme-toggle"' in INDEX
     assert 'aria-label="Tech"' in INDEX
     assert 'Modernes Design' not in INDEX
+
+
+def test_modern_theme_hides_both_background_picker_buttons():
+    topbar = INDEX.split('<div class="topbar">', 1)[1].split('<div class="dashboard-shell">', 1)[0]
+    buttons = re.findall(r'<button\b[^>]*onclick="[^"]*toggleBgPanel\(\)"[^>]*>', topbar)
+
+    assert len(buttons) == 2
+    assert all("background-picker-trigger" in button for button in buttons)
+    assert re.search(r'html\[data-ui-theme="modern"\] \.background-picker-trigger\s*\{\s*display:\s*none;', MODERN)
 
 
 def test_modern_is_default_and_legacy_original_preference_migrates_to_tech():
